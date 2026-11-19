@@ -15,13 +15,14 @@ import (
 type Scenario string
 
 const (
-	ScenarioHello             Scenario = "hello"
-	ScenarioToolApproval      Scenario = "tool-approval"
-	ScenarioAskUserQuestion   Scenario = "ask-user-question"
-	ScenarioPlanConfirmation  Scenario = "plan-confirmation"
-	ScenarioTextSteer         Scenario = "text-steer"
-	ScenarioInterrupt         Scenario = "interrupt"
-	ScenarioExitWithoutResult Scenario = "exit-without-result"
+	ScenarioHello               Scenario = "hello"
+	ScenarioToolApproval        Scenario = "tool-approval"
+	ScenarioAskUserQuestion     Scenario = "ask-user-question"
+	ScenarioPlanConfirmation    Scenario = "plan-confirmation"
+	ScenarioTextSteer           Scenario = "text-steer"
+	ScenarioInterrupt           Scenario = "interrupt"
+	ScenarioBackgroundInterrupt Scenario = "background-interrupt"
+	ScenarioExitWithoutResult   Scenario = "exit-without-result"
 )
 
 type MockClaude struct {
@@ -37,6 +38,7 @@ type MockClaude struct {
 
 	pendingApproval    *pendingApproval
 	interruptReady     bool
+	backgroundStarted  bool
 	textSteerArmed     bool
 	exitAfterWriteCode int
 }
@@ -185,6 +187,10 @@ func (m *MockClaude) handleControlRequest(message map[string]any) ([][]byte, err
 			}),
 		}, nil
 	case "interrupt":
+		if m.Scenario == ScenarioBackgroundInterrupt {
+			// Native idle interrupt acknowledges but does not stop Bash or emit a result.
+			return [][]byte{m.controlSuccess(requestID, map[string]any{"still_queued": []any{}})}, nil
+		}
 		if !m.interruptReady {
 			return [][]byte{m.controlSuccess(requestID, nil)}, nil
 		}
@@ -194,6 +200,14 @@ func (m *MockClaude) handleControlRequest(message map[string]any) ([][]byte, err
 			m.userInterruptFrame("[Request interrupted by user]"),
 			m.resultFrame("error_during_execution", "", false),
 		}, nil
+	case "stop_task":
+		if m.Scenario == ScenarioBackgroundInterrupt && stringValue(request["task_id"]) == "task-wait" {
+			return [][]byte{mustLine(map[string]any{
+				"type": "system", "subtype": "task_notification", "session_id": m.SessionID,
+				"task_id": "task-wait", "run_id": "run-wait", "tool_use_id": "tool-wait", "status": "stopped",
+			}), m.controlSuccess(requestID, map[string]any{})}, nil
+		}
+		return [][]byte{m.controlSuccess(requestID, nil)}, nil
 	default:
 		return [][]byte{m.controlSuccess(requestID, nil)}, nil
 	}
@@ -246,6 +260,18 @@ func (m *MockClaude) handleUserMessage(message map[string]any) ([][]byte, error)
 	case ScenarioInterrupt:
 		m.interruptReady = true
 		return m.startStreamingOnly(), nil
+	case ScenarioBackgroundInterrupt:
+		if m.backgroundStarted {
+			return m.startPlainText("Next request completed."), nil
+		}
+		m.backgroundStarted = true
+		return [][]byte{
+			m.messageStartFrameWithID("background-root"),
+			m.assistantToolUseFrame("background-root", "tool-wait", "Bash", map[string]any{"command": "sleep 300", "run_in_background": true}),
+			mustLine(map[string]any{"type": "system", "subtype": "task_started", "session_id": m.SessionID,
+				"task_id": "task-wait", "run_id": "run-wait", "tool_use_id": "tool-wait", "is_backgrounded": true}),
+			m.resultFrame("success", "Waiting for tomorrow.", false),
+		}, nil
 	case ScenarioExitWithoutResult:
 		m.exitAfterWriteCode = 143
 		return m.textMessageFrames("Partial output before process exit."), nil

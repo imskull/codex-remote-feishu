@@ -169,10 +169,20 @@ func (t *Translator) translateInterrupt(command agentproto.Command) ([][]byte, e
 	if t.activeTurn != nil {
 		targetThread := strings.TrimSpace(command.Target.ThreadID)
 		targetTurn := strings.TrimSpace(command.Target.TurnID)
-		if targetThread == "" || targetThread == t.activeTurn.ThreadID {
-			if targetTurn == "" || targetTurn == t.activeTurn.TurnID {
-				t.activeTurn.InterruptRequested = true
+		if (targetThread != "" && targetThread != t.activeTurn.ThreadID) || (targetTurn != "" && targetTurn != t.activeTurn.TurnID) {
+			return nil, fmt.Errorf("Claude interrupt target does not match the active turn")
+		}
+		t.activeTurn.InterruptRequested = true
+		t.activeTurn.InterruptCommandID = command.CommandID
+		if len(t.activeTurn.BackgroundTasks) != 0 || t.activeTurn.BackgroundInterrupt != nil {
+			// A retry gets new request IDs; late replies to the previous attempt
+			// cannot confirm this cancellation transaction.
+			t.activeTurn.BackgroundInterrupt = &backgroundInterrupt{CommandID: command.CommandID, Pending: map[string]bool{}, Stopping: map[string]bool{}}
+			frames := t.stopNewBackgroundTasks()
+			if len(frames) == 0 {
+				frames = append(frames, t.backgroundInterruptFrame())
 			}
+			return frames, nil
 		}
 	}
 	requestID := t.nextNativeID("interrupt")

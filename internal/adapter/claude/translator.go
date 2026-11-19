@@ -55,10 +55,13 @@ type turnState struct {
 	TurnID                   string
 	Started                  bool
 	InterruptRequested       bool
+	InterruptCommandID       string
 	LastAssistantText        string
 	AgentMessageCompleted    bool
 	FallbackAgentMessageUsed bool
 	BackgroundTasks          map[string]backgroundTask
+	NativeResultPending      bool
+	BackgroundInterrupt      *backgroundInterrupt
 }
 
 func (t *turnState) trafficClass() agentproto.TrafficClass {
@@ -147,6 +150,7 @@ type pendingControlReply struct {
 	CommandID             string
 	Kind                  string
 	DesiredPermissionMode string
+	TurnID                string
 }
 
 func NewTranslator(instanceID string) *Translator {
@@ -187,6 +191,11 @@ func (t *Translator) ObserveServer(line []byte) (Result, error) {
 	default:
 		return Result{}, nil
 	}
+	t.observeRootActivity(message)
+	if t.activeTurn != nil && t.activeTurn.InterruptRequested && len(t.activeTurn.BackgroundTasks) != 0 {
+		result.OutboundToClaude = append(result.OutboundToClaude, t.stopNewBackgroundTasks()...)
+	}
+	result.Events = append(result.Events, t.finishBackgroundInterrupt()...)
 	return t.finalizeObservedResult(result), nil
 }
 
@@ -260,6 +269,7 @@ func (t *Translator) startActiveTurnIfNeeded() []agentproto.Event {
 		return nil
 	}
 	turn.Started = true
+	turn.NativeResultPending = true
 	return []agentproto.Event{{
 		Kind:      agentproto.EventTurnStarted,
 		CommandID: turn.CommandID,

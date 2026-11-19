@@ -862,6 +862,7 @@ func (t *Translator) observeControlResponse(message map[string]any) Result {
 		return Result{}
 	}
 	delete(t.pendingControlReplies, requestID)
+	backgroundStopReply := t.observeBackgroundStopResponse(pending, requestID, response)
 	resolved := ResolvedCommandResponse{RequestID: requestID}
 	if subtype := strings.ToLower(strings.TrimSpace(xutil.LookupStringFromAny(response["subtype"]))); subtype != "" && subtype != "success" {
 		resolved.RejectMessage = xutil.FirstNonEmpty(
@@ -870,7 +871,12 @@ func (t *Translator) observeControlResponse(message map[string]any) Result {
 			xutil.LookupStringFromAny(lookupMap(response, "response")["message"]),
 			"Claude control request failed.",
 		)
+		var events []agentproto.Event
+		if backgroundStopReply {
+			events = t.backgroundStopFailureNotice(pending, resolved.RejectMessage)
+		}
 		return Result{
+			Events:                   events,
 			ResolvedCommandResponses: []ResolvedCommandResponse{resolved},
 			Suppress:                 true,
 		}

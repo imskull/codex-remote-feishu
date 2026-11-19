@@ -547,6 +547,9 @@ func mapClaudeResolvedCommandResponses(responses []claude.ResolvedCommandRespons
 }
 
 func (r *claudeBackendRuntime) newClaudeCommandPhases(command agentproto.Command, outbound [][]byte) ([]runtimeCommandPhase, error) {
+	if command.Kind == agentproto.CommandTurnInterrupt {
+		return claudeInterruptPhases(command, outbound), nil
+	}
 	phases := singleRuntimeCommandPhases(outbound)
 	abort := func() {
 		r.abortTranslatedCommand(command.CommandID)

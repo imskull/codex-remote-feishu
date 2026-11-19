@@ -49,6 +49,15 @@ func (t *Translator) observeResultMessage(message map[string]any) Result {
 		})
 	}
 	status, errorMessage, problem := t.resultCompletion(message)
+	t.activeTurn.NativeResultPending = false
+	if cancellation := t.activeTurn.BackgroundInterrupt; cancellation != nil && (!cancellation.Failed || len(t.activeTurn.BackgroundTasks) != 0) {
+		cancellation.TerminalResultSeen = true
+		// The native result settles only the foreground. Task stops and their
+		// acknowledgements must settle as well before queue ownership is released.
+		t.currentMessage = nil
+		t.activeTurn.AgentMessageCompleted = false
+		return Result{Events: events}
+	}
 	// A native success can yield to background work rather than end the remote
 	// turn. Keep ownership until the tasks notify and the root produces its next
 	// result; completing here loses the ensuing report and releases queued input.
@@ -58,7 +67,12 @@ func (t *Translator) observeResultMessage(message map[string]any) Result {
 		t.activeTurn.FallbackAgentMessageUsed = false
 		return Result{Events: events}
 	}
-	events = append(events, agentproto.Event{
+	events = append(events, t.completeActiveTurn(status, errorMessage, problem)...)
+	return Result{Events: events}
+}
+
+func (t *Translator) completeActiveTurn(status, errorMessage string, problem *agentproto.ErrorInfo) []agentproto.Event {
+	events := []agentproto.Event{{
 		Kind:                 agentproto.EventTurnCompleted,
 		CommandID:            t.activeTurn.CommandID,
 		Initiator:            t.activeTurn.Initiator,
@@ -68,12 +82,17 @@ func (t *Translator) observeResultMessage(message map[string]any) Result {
 		Status:               status,
 		ErrorMessage:         errorMessage,
 		Problem:              problem,
-	})
+	}}
 	completedTurn := t.activeTurn
 	turnID := completedTurn.TurnID
 	t.completedTurn = completedTurn
 	t.activeTurn = nil
 	t.currentMessage = nil
+	for requestID, pending := range t.pendingControlReplies {
+		if pending.TurnID == turnID {
+			delete(t.pendingControlReplies, requestID)
+		}
+	}
 	for requestID, request := range t.pendingRequests {
 		if request != nil && request.TurnID == turnID {
 			delete(t.pendingRequests, requestID)
@@ -84,7 +103,7 @@ func (t *Translator) observeResultMessage(message map[string]any) Result {
 			delete(t.toolStates, toolUseID)
 		}
 	}
-	return Result{Events: events}
+	return events
 }
 
 func (t *Translator) resultCompletion(message map[string]any) (string, string, *agentproto.ErrorInfo) {

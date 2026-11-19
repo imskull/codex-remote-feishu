@@ -1,8 +1,8 @@
 # Remote Surface 核心状态机
 
 > Type: `general`
-> Updated: `2026-11-13`
-> Summary: daemon 启动只验证本地 Codex，网络更新移到后台，避免 npm 下载阻塞 Lark gateway 启动。
+> Updated: `2026-11-19`
+> Summary: Claude Stop 显式取消关联后台任务，并在原生空闲确认后释放 turn，避免后台 Bash 等待使会话永久占用。
 > 1. visible 但 contract mismatch 的 workspace/session 仍然可见，不会再被 `/list`、`/use`、workspace recency、target picker 直接吞掉；
 > 2. 这些 mismatch 候选不会再假装“可直接接管”；
 > 3. detached `/use`、headless exact-thread restore、workspace attach、startup resume、`/mode` backend switch、`/claudeprofile`、`/codexprofile`、`/opencodeprofile` 现在都会统一先判定 `attach visible compatible / reuse managed compatible / restart managed incompatible / fresh-start matching headless / reject`，而不是各自维护平行 continuation；
@@ -1528,9 +1528,11 @@ Claude native `result(success)` 不一定表示用户请求已经结束：原 tu
 
 1. translator 只根据 `task_started(is_backgrounded=true)` 的 `session_id / run_id / task_id / tool_use_id` 与原 tool call 的 turn 归属登记后台任务，不按当前选中会话或到达时间猜测 owner。只有身份匹配的 terminal `task_notification` 才移除对应任务。
 2. 原 turn 仍有这些后台任务时，成功 result 是 yield：保留原 `TurnID / CommandID / Initiator`、`activeRemote` 与 `E3 Running`，不发 `turn.completed`，不消费后续 queued 输入。续写继续使用原 turn 投递；普通 follow-up 仍排队，显式 steer 仍并入该 turn。
-3. `task_updated` 或 `background_tasks_changed=[]` 本身不完成 turn。最后一个任务通知之后仍要等 root result，确保最终报告先进入投递链，再释放队列。失败或用户中断的 terminal result 不等待后台任务。
-4. 等待期间保持 `/stop`、`/detach` 入口：`/stop` 通过 active remote binding 中断原 turn，但 interrupt ack 只表示请求已被接受，不是 terminal result；不得据此合成完成事件并提前派发 queued 输入，否则随后到达的 native result 可能被误归到下一 turn。后台任务仍在时，即使已请求中断，成功 result 仍按 yield 处理；实际 `error_during_execution` result 才按既有中断语义收尾。若 idle native 不再返回 result，用户仍可 `/detach` 进入 `E6 Abandoning`，由正常收尾或既有 watchdog 释放接管。
-5. child restart 清理这份仅存于 translator 内存的任务归属，旧任务通知不能重新激活已结束的 turn。
+3. `task_updated` 或 `background_tasks_changed=[]` 本身不完成 turn。正常完成仍须在最后一个任务通知后等待 root result，确保最终报告先进入投递链，再释放队列。没有后台取消事务的失败 result 保持既有终止语义。
+4. `/stop` 通过 active remote binding 校验 exact thread/turn；不匹配的旧请求被拒绝。有后台任务时，translator 为每个已关联 task 发送原生 `stop_task(task_id)`，再发送 `interrupt`；取消期间新登记的任务也会补发同样的停止请求。单独原生 interrupt 不会终止已 yield 的 Bash，不能作为后台取消的实现。
+5. 后台取消事务保持原 turn 的所有权，直到任务身份匹配的 terminal notifications 已清空任务表、该次取消的所有 control responses 成功、root 不再等待 result，且已收到 `interrupt` 的 `still_queued=[]` 或取消期间的实际 root result，才发出一次 `turn.completed(interrupted)`。已 yield 的 idle root 在取消后不再发 result，因此满足上述条件时无需继续等待。若 root 在取消期间重新开始请求或输出，必须等待其实际 result；普通 foreground interrupt ack 仍不能单独完成 turn。重试使用新的 request IDs，旧 ACK 不确认新事务。
+6. wrapper 对停止控制帧逐个等待原生确认，每帧最多 10 秒；拒绝或超时显式报错，不把“已写入 stdin”当成接受。取消失败保留 owner，用户可重试 `/stop`；`/detach` 仍可进入 `E6 Abandoning` 并由现有 watchdog 收口。后台补发停止请求的拒绝也会输出 protocol notice。取消后新输入仅在上述确认完成后恢复派发。
+7. child restart 清理这份仅存于 translator 内存的任务归属，旧任务通知不能重新激活已结束的 turn。
 
 ### 5.3 本地 VS Code 仲裁
 

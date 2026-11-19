@@ -159,8 +159,13 @@ func TestClaudeTranslatorBackgroundErrorAndInterruptTerminate(t *testing.T) {
 			result := claudeBackgroundResult("Stopped")
 			result["subtype"] = "error_during_execution"
 			if interrupt {
-				if _, err := tr.TranslateCommand(agentproto.Command{Kind: agentproto.CommandTurnInterrupt, Target: agentproto.Target{ThreadID: threadID, TurnID: turnID}}); err != nil {
+				frames, err := tr.TranslateCommand(agentproto.Command{Kind: agentproto.CommandTurnInterrupt, Target: agentproto.Target{ThreadID: threadID, TurnID: turnID}})
+				if err != nil {
 					t.Fatal(err)
+				}
+				observeClaude(t, tr, claudeBackgroundNotification("task-bg", "run-bg", "tool-bg"))
+				for _, frame := range frames {
+					assertClaudeBackgroundYield(t, tr, turnID, backgroundStopAck(t, tr, frame, false))
 				}
 			} else {
 				result["subtype"] = "error_during_execution"
@@ -214,10 +219,11 @@ func TestClaudeTranslatorBackgroundInterruptAckWaitsForNativeResult(t *testing.T
 				CommandID: "cmd-stop", Kind: agentproto.CommandTurnInterrupt,
 				Target: agentproto.Target{ThreadID: threadID, TurnID: turnID},
 			})
-			if err != nil || len(frames) != 1 {
+			if err != nil || len(frames) != 2 {
 				t.Fatalf("interrupt frames=%d err=%v", len(frames), err)
 			}
-			response := map[string]any{"request_id": decodeFrame(t, frames[0])["request_id"], "subtype": "success", "response": map[string]any{}}
+			backgroundStopAck(t, tr, frames[0], false)
+			response := map[string]any{"request_id": decodeFrame(t, frames[1])["request_id"], "subtype": "success", "response": map[string]any{}}
 			if rejected {
 				response["subtype"] = "error"
 				response["error"] = "Interrupt rejected"
@@ -238,6 +244,7 @@ func TestClaudeTranslatorBackgroundInterruptAckWaitsForNativeResult(t *testing.T
 				terminal["result"] = "Final review report"
 				wantStatus = "completed"
 			} else {
+				observeClaude(t, tr, claudeBackgroundNotification("task-bg", "run-bg", "tool-bg"))
 				terminal["subtype"] = "error_during_execution"
 				terminal["is_error"] = true
 			}

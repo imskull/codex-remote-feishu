@@ -16,7 +16,33 @@ type goalUserCommand struct {
 	SurfaceID string
 	ThreadID  string
 	Action    string
-	MessageID string
+	// PatchMessageID is the card that issued the command. It stays empty for
+	// typed commands, whose source message is plain text and cannot be patched.
+	PatchMessageID string
+	Note           string
+}
+
+const goalUnknownSubcommandNote = "`/goal` 后面的内容不是可识别的子命令，已按查看状态处理。创建目标请用 `/goal new <目标>`，或发送 `/goal new` 打开表单。"
+
+// goalPatchMessageID returns the message a goal result may patch in place: only
+// a card callback owns one. A typed command's MessageID is the user's own text.
+func goalPatchMessageID(action control.Action) string {
+	if !commandCardOwnsInlineResult(action) {
+		return ""
+	}
+	return strings.TrimSpace(action.MessageID)
+}
+
+// splitGoalCommandText returns the lower-cased subcommand and the raw remainder
+// of a `/goal ...` command, keeping the remainder's inner whitespace intact.
+func splitGoalCommandText(text string) (string, string) {
+	text = strings.TrimSpace(text)
+	fields := strings.Fields(text)
+	if len(fields) < 2 {
+		return "", ""
+	}
+	body := strings.TrimSpace(text[len(fields[0]):])
+	return strings.ToLower(fields[1]), strings.TrimSpace(body[len(fields[1]):])
 }
 
 type pendingGoalFingerprint struct {
@@ -69,6 +95,7 @@ func (s *Service) handleGoalCommand(surface *state.SurfaceConsoleRecord, action 
 	if len(parts) > 1 {
 		sub = strings.ToLower(parts[1])
 	}
+	patchMessageID := goalPatchMessageID(action)
 	switch sub {
 	case "new", "edit":
 		objective, budget, ok := parseGoalObjectiveAndBudget(parts)
@@ -85,11 +112,11 @@ func (s *Service) handleGoalCommand(surface *state.SurfaceConsoleRecord, action 
 		if !s.goalFingerprintAllows(surface, threadID, sub) {
 			return []eventcontract.Event{s.pageEvent(surface, s.goalStalePage(surface))}
 		}
-		return s.issueGoalCommand(surface, threadID, "set", goalSetCommand(threadID, objective, budget, "user_control"), action.MessageID)
+		return s.issueGoalCommand(surface, threadID, "set", goalSetCommand(threadID, objective, budget, "user_control"), patchMessageID, "")
 	case "pause":
-		return s.issueGoalCommand(surface, threadID, "pause", goalStatusCommand(threadID, "paused", "user_control"), action.MessageID)
+		return s.issueGoalCommand(surface, threadID, "pause", goalStatusCommand(threadID, "paused", "user_control"), patchMessageID, "")
 	case "resume":
-		return s.issueGoalCommand(surface, threadID, "resume", goalStatusCommand(threadID, "active", "user_control"), action.MessageID)
+		return s.issueGoalCommand(surface, threadID, "resume", goalStatusCommand(threadID, "active", "user_control"), patchMessageID, "")
 	case "clear":
 		confirm := false
 		for _, part := range parts[2:] {
@@ -104,9 +131,11 @@ func (s *Service) handleGoalCommand(surface *state.SurfaceConsoleRecord, action 
 		if !s.goalFingerprintAllows(surface, threadID, "clear") {
 			return []eventcontract.Event{s.pageEvent(surface, s.goalStalePage(surface))}
 		}
-		return s.issueGoalCommand(surface, threadID, "clear", goalClearCommand(threadID, "user_control"), action.MessageID)
+		return s.issueGoalCommand(surface, threadID, "clear", goalClearCommand(threadID, "user_control"), patchMessageID, "")
+	case "", "status":
+		return s.issueGoalCommand(surface, threadID, "get", goalGetCommand(threadID, "user_control"), patchMessageID, "")
 	default:
-		return s.issueGoalCommand(surface, threadID, "get", goalGetCommand(threadID, "user_control"), action.MessageID)
+		return s.issueGoalCommand(surface, threadID, "get", goalGetCommand(threadID, "user_control"), patchMessageID, goalUnknownSubcommandNote)
 	}
 }
 
@@ -183,26 +212,27 @@ func goalGetCommand(threadID, purpose string) *agentproto.Command {
 	}
 }
 
-func (s *Service) issueGoalCommand(surface *state.SurfaceConsoleRecord, threadID, actionName string, command *agentproto.Command, sourceMessageID string) []eventcontract.Event {
+func (s *Service) issueGoalCommand(surface *state.SurfaceConsoleRecord, threadID, actionName string, command *agentproto.Command, patchMessageID, note string) []eventcontract.Event {
 	commandID := s.nextAgentCommandID()
 	command.CommandID = commandID
 	if s.goalUserCommands == nil {
 		s.goalUserCommands = map[string]goalUserCommand{}
 	}
 	s.goalUserCommands[commandID] = goalUserCommand{
-		SurfaceID: surface.SurfaceSessionID,
-		ThreadID:  threadID,
-		Action:    actionName,
-		MessageID: sourceMessageID,
+		SurfaceID:      surface.SurfaceSessionID,
+		ThreadID:       threadID,
+		Action:         actionName,
+		PatchMessageID: patchMessageID,
+		Note:           note,
 	}
 	events := []eventcontract.Event{{
 		Kind:             eventcontract.KindAgentCommand,
 		SurfaceSessionID: surface.SurfaceSessionID,
 		Command:          command,
 	}}
-	if actionName != "get" && sourceMessageID != "" {
+	if actionName != "get" && patchMessageID != "" {
 		loading := goalLoadingPage(surface)
-		loading.MessageID = sourceMessageID
+		loading.MessageID = patchMessageID
 		loading.Patchable = true
 		events = append(events, s.pageEvent(surface, loading))
 	}
@@ -229,8 +259,8 @@ func (s *Service) failGoalUserCommand(surfaceID, commandID string, err error) []
 		}
 	}
 	page := s.goalErrorPage(surface, "Goal 操作失败", text)
-	if userCommand.MessageID != "" {
-		page.MessageID = userCommand.MessageID
+	if userCommand.PatchMessageID != "" {
+		page.MessageID = userCommand.PatchMessageID
 		page.Patchable = true
 	}
 	return []eventcontract.Event{s.pageEvent(surface, page)}
@@ -259,8 +289,11 @@ func (s *Service) applyGoalUserCommandResult(instanceID string, event agentproto
 	} else {
 		page = goalStatusPage(surface, event.ThreadGoal)
 	}
-	if userCommand.MessageID != "" {
-		page.MessageID = userCommand.MessageID
+	if userCommand.Note != "" {
+		page.NoticeSections = append(page.NoticeSections, control.FeishuCardTextSection{Lines: []string{userCommand.Note}})
+	}
+	if userCommand.PatchMessageID != "" {
+		page.MessageID = userCommand.PatchMessageID
 		page.Patchable = true
 	}
 	return []eventcontract.Event{s.pageEvent(surface, page)}
@@ -294,13 +327,25 @@ func (s *Service) goalCommandFormPage(surface *state.SurfaceConsoleRecord, sub s
 			}
 		}
 	}
+	statusText := "输入目标描述，可选 `--budget <tokens>` 限制预算。"
+	fieldLabel := "目标描述"
+	placeholder := "例如：完成登录流程重构"
+	var catalogBackend agentproto.Backend
+	if s.surfaceBackend(surface) == agentproto.BackendClaude {
+		// Claude keeps no structured goal to prefill, and has no token budget.
+		statusText = "输入完成条件，提交后交给 Claude 原生 Goal；已有 Goal 会被替换。"
+		fieldLabel = "完成条件"
+		placeholder = "例如：all tests pass and lint is clean"
+		catalogBackend = agentproto.BackendClaude
+	}
 	return control.NormalizeFeishuPageView(control.FeishuPageView{
-		PageID:      control.FeishuCommandGoal,
-		CommandID:   control.FeishuCommandGoal,
-		Title:       title,
-		StatusText:  "输入目标描述，可选 `--budget <tokens>` 限制预算。",
-		Interactive: true,
-		ThemeKey:    "primary",
+		PageID:         control.FeishuCommandGoal,
+		CommandID:      control.FeishuCommandGoal,
+		CatalogBackend: catalogBackend,
+		Title:          title,
+		StatusText:     statusText,
+		Interactive:    true,
+		ThemeKey:       "primary",
 		Sections: []control.CommandCatalogSection{{
 			Title: "目标",
 			Entries: []control.CommandCatalogEntry{{
@@ -311,8 +356,8 @@ func (s *Service) goalCommandFormPage(surface *state.SurfaceConsoleRecord, sub s
 					Field: control.CommandCatalogFormField{
 						Name:         "command_args",
 						Kind:         control.CommandCatalogFormFieldText,
-						Label:        "目标描述",
-						Placeholder:  "例如：完成登录流程重构",
+						Label:        fieldLabel,
+						Placeholder:  placeholder,
 						DefaultValue: defaultText,
 					},
 				},
@@ -526,10 +571,13 @@ func (s *Service) surfaceGoalForPage(surface *state.SurfaceConsoleRecord) *agent
 	return agentproto.CloneThreadGoalUpdate(thread.ThreadGoal)
 }
 
+// goalCommandButton replays a `/goal ...` command when pressed. It must be a
+// command-text button: the renderer drops callback-kind buttons that carry no
+// explicit callback value, and stamps catalog provenance only on this kind.
 func goalCommandButton(label, commandText string) control.CommandCatalogButton {
 	return control.CommandCatalogButton{
 		Label:       label,
-		Kind:        control.CommandCatalogButtonCallbackAction,
+		Kind:        control.CommandCatalogButtonAction,
 		CommandText: commandText,
 		CommandID:   control.FeishuCommandGoal,
 	}

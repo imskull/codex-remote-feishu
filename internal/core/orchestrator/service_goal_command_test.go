@@ -546,6 +546,111 @@ func TestGoalCommandCardFlowPatchesLoadingAndResultOnSameMessage(t *testing.T) {
 	}
 }
 
+// A typed command's MessageID is the user's own text message. Feishu rejects a
+// card patch against it, so every async goal page must go out as a new card.
+func TestGoalCommandTypedFlowNeverPatchesUserTextMessage(t *testing.T) {
+	typed := func(svc *Service, surfaceID, text string) []eventcontract.Event {
+		return svc.ApplySurfaceAction(control.Action{
+			Kind:             control.ActionGoalCommand,
+			SurfaceSessionID: surfaceID,
+			ChatID:           "chat-1",
+			ActorUserID:      "user-1",
+			MessageID:        "om-user-text-1",
+			Text:             text,
+			Inbound:          &control.ActionInboundMeta{},
+		})
+	}
+	assertUnbound := func(t *testing.T, label string, events []eventcontract.Event) *control.FeishuPageView {
+		t.Helper()
+		page := findPageEvent(events)
+		if page == nil || page.MessageID != "" || page.Patchable {
+			t.Fatalf("%s: expected a new unbound card, got %#v", label, page)
+		}
+		return page
+	}
+
+	t.Run("get result", func(t *testing.T) {
+		svc, surfaceID, instanceID := goalInterlockTestSetup(t)
+		get := findAgentCommand(typed(svc, surfaceID, "/goal"), agentproto.CommandThreadGoalGet)
+		if get == nil {
+			t.Fatal("expected goal get command")
+		}
+		page := assertUnbound(t, "status", svc.ApplyAgentEvent(instanceID, agentproto.Event{
+			Kind:       agentproto.EventThreadGoalCommandResult,
+			CommandID:  get.CommandID,
+			ThreadID:   "thread-1",
+			ThreadGoal: &agentproto.ThreadGoalUpdate{ThreadID: "thread-1", Objective: "ship it", Status: "active"},
+		}))
+		if len(page.NoticeSections) != 0 {
+			t.Fatalf("bare /goal must not carry the unknown-subcommand note, got %#v", page.NoticeSections)
+		}
+	})
+
+	t.Run("set has no loading patch", func(t *testing.T) {
+		svc, surfaceID, instanceID := goalInterlockTestSetup(t)
+		events := typed(svc, surfaceID, "/goal pause")
+		pause := findAgentCommand(events, agentproto.CommandThreadGoalSet)
+		if pause == nil {
+			t.Fatal("expected goal pause command")
+		}
+		if loading := findPageEvent(events); loading != nil {
+			t.Fatalf("typed command has no card to show loading on, got %#v", loading)
+		}
+		assertUnbound(t, "result", svc.ApplyAgentEvent(instanceID, agentproto.Event{
+			Kind:       agentproto.EventThreadGoalCommandResult,
+			CommandID:  pause.CommandID,
+			ThreadID:   "thread-1",
+			ThreadGoal: &agentproto.ThreadGoalUpdate{ThreadID: "thread-1", Objective: "ship it", Status: "paused"},
+		}))
+	})
+
+	t.Run("dispatch failure", func(t *testing.T) {
+		svc, surfaceID, _ := goalInterlockTestSetup(t)
+		pause := findAgentCommand(typed(svc, surfaceID, "/goal pause"), agentproto.CommandThreadGoalSet)
+		if pause == nil {
+			t.Fatal("expected goal pause command")
+		}
+		assertUnbound(t, "failure", svc.HandleCommandDispatchFailure(surfaceID, pause.CommandID, fmt.Errorf("relay send failed")))
+	})
+}
+
+func TestGoalCommandUnknownSubcommandQueriesStatusAndSaysSo(t *testing.T) {
+	for text, wantNote := range map[string]bool{
+		"/goal keep researching until profitable": true,
+		"/goal status": false,
+	} {
+		t.Run(text, func(t *testing.T) {
+			svc, surfaceID, instanceID := goalInterlockTestSetup(t)
+			events := svc.ApplySurfaceAction(control.Action{
+				Kind:             control.ActionGoalCommand,
+				SurfaceSessionID: surfaceID,
+				ChatID:           "chat-1",
+				ActorUserID:      "user-1",
+				MessageID:        "om-user-text-2",
+				Text:             text,
+			})
+			if findAgentCommand(events, agentproto.CommandThreadGoalSet) != nil {
+				t.Fatalf("free text after /goal must not set a goal, got %#v", events)
+			}
+			get := findAgentCommand(events, agentproto.CommandThreadGoalGet)
+			if get == nil {
+				t.Fatalf("expected status query, got %#v", events)
+			}
+			page := findPageEvent(svc.ApplyAgentEvent(instanceID, agentproto.Event{
+				Kind:      agentproto.EventThreadGoalCommandResult,
+				CommandID: get.CommandID,
+				ThreadID:  "thread-1",
+			}))
+			if page == nil {
+				t.Fatal("expected status page")
+			}
+			if got := containsSectionLine(&control.FeishuPageView{NoticeSections: page.NoticeSections}, "/goal new"); got != wantNote {
+				t.Fatalf("unknown-subcommand note = %v, want %v: %#v", got, wantNote, page.NoticeSections)
+			}
+		})
+	}
+}
+
 func findPageEvent(events []eventcontract.Event) *control.FeishuPageView {
 	for _, event := range events {
 		if event.PageView != nil {

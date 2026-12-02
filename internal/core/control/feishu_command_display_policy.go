@@ -49,10 +49,10 @@ func projectFeishuCommandDefinitionForDisplay(def FeishuCommandDefinition, inter
 
 	projected := cloneFeishuCommandDefinition(def)
 	if def.ID == FeishuCommandGoal && ctx.Backend == agentproto.BackendClaude {
-		projected.ArgumentFormHint = "<完成条件>|clear"
-		projected.ArgumentFormNote = "Claude 原生 Goal：设置/替换完成条件、查看状态或清除。"
-		projected.Description = "`/goal <完成条件>` 设置或替换，`/goal` 查看，`/goal clear` 清除。执行中指令会排队；立即中断请先 `/stop`，收尾后再清除。"
-		projected.Examples = []string{"/goal all tests pass and lint is clean", "/goal", "/goal clear"}
+		projected.ArgumentFormHint = "new|edit|status|clear"
+		projected.ArgumentFormNote = "打开 Goal 控制卡，或创建/替换、查看、清除当前会话的 Claude Goal。"
+		projected.Description = "bare `/goal` 打开 Goal 控制卡；`/goal new|edit [完成条件]` 创建或替换（不带内容时打开表单），`/goal status` 查看，`/goal clear` 清除。执行中指令会排队；立即中断请先 `/stop`。不支持 pause/resume 和 `--budget`。"
+		projected.Examples = []string{"/goal", "/goal new all tests pass and lint is clean", "/goal clear"}
 	}
 	return projected, true
 }

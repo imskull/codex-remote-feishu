@@ -107,8 +107,8 @@ func TestResolveFeishuCommandDisplayGroupAppliesClaudeSupportProfile(t *testing.
 
 func TestGoalDisplayUsesBackendSpecificSyntax(t *testing.T) {
 	claudeGoal, ok := ResolveFeishuCommandDisplayFamily(FeishuCommandGoal, false, CatalogContext{Backend: agentproto.BackendClaude, ProductMode: "normal"})
-	if !ok || len(claudeGoal.Definition.Examples) == 0 || claudeGoal.Definition.Examples[0] != "/goal all tests pass and lint is clean" {
-		t.Fatalf("Claude help must show native condition syntax: %#v", claudeGoal)
+	if !ok || !reflect.DeepEqual(claudeGoal.Definition.Examples, []string{"/goal", "/goal new all tests pass and lint is clean", "/goal clear"}) {
+		t.Fatalf("Claude help must show the shared /goal grammar without pause or budget: %#v", claudeGoal)
 	}
 	codexGoal, ok := ResolveFeishuCommandDisplayFamily(FeishuCommandGoal, false, CatalogContext{Backend: agentproto.BackendCodex, ProductMode: "normal"})
 	if !ok || !reflect.DeepEqual(codexGoal.Definition.Examples, []string{"/goal", "/goal new 完成登录流程重构", "/goal pause"}) {

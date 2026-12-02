@@ -1,8 +1,8 @@
 # Feishu 卡片 UI 状态机
 
 > Type: `general`
-> Updated: `2026-11-13`
-> Summary: Claude /goal 菜单入口复用现有 freshness 和 prompt 输出，不生成 Codex Goal 控制卡。
+> Updated: `2026-12-02`
+> Summary: Claude /goal 复用 Codex 的语法与卡片；Goal 卡片按钮改为可渲染的命令文本按钮；打字触发的 Goal 结果不再 patch 用户文本消息。
 
 ## 1. 文档定位
 
@@ -16,7 +16,13 @@
 
 2026-08-13 #888/#889 补充：Claude 与 OpenCode `/review` 均从 hidden reject 改为 common tools 可见的 approximation；bare `/review`、review 页面和 final-card 待提交/commit 按钮复用与 Codex 相同的卡片交互，底层分别走独立 Claude fork session 与 OpenCode ACP fork/review mode。结果卡、一次性追问 capture、退出和应用动作保持 backend-neutral；active turn 上的退出动作先发送一次 interrupt，并在匹配终态后才清 overlay，不能提前释放并发 ownership。OpenCode fork 在 review mode gate 前已经按 typed binding 标记 `source=review`，mode/config 失败会清 overlay 与 active queue，不产生可操作结果卡。
 
-2026-08-15 #896 补充：Codex `/goal` 是新增 config-flow slash command，完全复用现有命令卡体系：bare `/goal` 经现有命令解析与 freshness 校验，通过 `pageEvent` inline replace 回显 Goal 状态页；`/goal clear` 的确认/取消通过 `CommandText` 命令重放（`/goal clear --confirm`、`/goal`），不引入新 callback payload、不新增 owner 分类、不改 `daemon_lifecycle_id` stamping。状态页按钮均声明在 `FeishuCommandBinding` 上（`CommandID=goal`），走 `CommandCatalogButtonCallbackAction`，与 `/codexprofile` 等配置命令同一条路由，Goal 控制面不产生第二套卡片 carrier 或 freshness 规则。
+2026-08-15 #896 补充：Codex `/goal` 是新增 config-flow slash command，完全复用现有命令卡体系：bare `/goal` 经现有命令解析与 freshness 校验，通过 `pageEvent` inline replace 回显 Goal 状态页；`/goal clear` 的确认/取消通过 `CommandText` 命令重放（`/goal clear --confirm`、`/goal`），不引入新 callback payload、不新增 owner 分类、不改 `daemon_lifecycle_id` stamping。状态页按钮均声明在 `FeishuCommandBinding` 上（`CommandID=goal`），是命令文本按钮 `CommandCatalogButtonAction`，与 `/codexprofile` 等配置命令同一条路由，Goal 控制面不产生第二套卡片 carrier 或 freshness 规则。
+
+2026-12-02 Goal 卡片修正：
+
+- 按钮：Goal 卡片按钮此前声明为不带 `CallbackValue` 的 `CommandCatalogButtonCallbackAction`，projector 渲染时会整个丢弃，卡片上没有任何可点按钮。现改为 `CommandCatalogButtonAction`：带参数的按钮渲染为 `page_action` 并 stamp catalog provenance（`catalog_family_id` / `catalog_variant_id` / `catalog_backend`），bare `/goal` 按钮渲染为 `page_local_action`。callback schema、freshness 校验与 `daemon_lifecycle_id` stamping 均未改动。
+- patch 目标：Goal 的异步页（loading、结果、失败）只有在动作来自卡片回调（`CardDaemonLifecycleID` 非空）时才绑定 `MessageID + Patchable`，在被点击的卡上原位更新。打字触发的 `/goal ...` 其 `MessageID` 是用户自己的文本消息，飞书拒绝对它 patch（230001 `This message is NOT a card`），因此结果改为新发一张卡，并且不发 loading 页。
+- 未识别子命令：`/goal status` 等价于 bare `/goal`；其他未识别的内容仍按状态查询处理，状态卡附带一行提示改用 `/goal new`。
 
 2026-08-15 #896 review 修复补充：确认卡/编辑表单打开时服务端暂存 Goal fingerprint，命令重放执行前比对、漂移 fail closed；goal 命令发送失败会清理 pending 并回错误卡；卡片入口触发的 loading 与结果卡通过 `MessageID + Patchable` 在同一 message 上 patch；错误页复用 config 命令 builder（非 sealed），失败原因不伪装成 no-goal 状态。
 
@@ -38,7 +44,15 @@
 
 - [feishu-menu-card-usage-guidelines.md](./feishu-menu-card-usage-guidelines.md)
 
-2026-11-13 Claude Goal：`/goal` 在 Claude help/menu 可见，沿用当前 `CommandID=goal` binding、callback freshness 与 config-flow 入口解析，但 reducer 将其分派到普通 prompt 队列。bare `/goal` 输出 Claude 原生状态，`/goal <完成条件>` 和 `/goal clear` 输出沿用普通 timeline/result；不渲染 Codex Goal 状态页、预算表单或确认按钮，不更改 callback schema、owner 分类、replace/append 或 lifecycle stamping。执行期间 Goal 命令排队，`/stop` 是立即中断出口；pending request/capture 或暂存附件阻止命令时返回可恢复 notice。
+2026-12-02 Claude Goal（取代 2026-11-13 的 passthrough 行为）：`/goal` 在 Claude help/menu 可见，沿用当前 `CommandID=goal` binding、callback freshness 与 config-flow 入口解析，语法与卡片同 Codex。Claude 没有结构化 Goal 状态，所以卡片不显示目标状态，只承载控制入口：
+
+- bare `/goal` 同步回 Goal 控制卡（创建 Goal / 查看状态 / 清除），来自卡片时 inline replace 当前卡；不发送任何内容给 Claude。
+- `/goal new|edit` 无内容时回完成条件表单（复用 `command_args` 表单约定，无预算提示、无预填），表单提交回放 `/goal new <完成条件>` 或 `/goal edit <完成条件>`，两者发送的原生命令相同。
+- `/goal clear` 回确认卡，「确认清除」回放 `/goal clear --confirm`，「取消」回放 `/goal`。
+- 会发送原生命令的动作（`new|edit <完成条件>`、`clear --confirm`、`status`）进入普通 prompt 队列，输出沿用普通 timeline/result。打字触发时不发卡。来自卡片时当前卡总是被替换为控制卡，按钮保留：命令确实入队才显示确认提示和已提交的完成条件；被 pending request/capture 或暂存附件阻止时显示拒绝原因；被普通 prompt 路径拒绝或推迟时显示「还没有发送给 Claude」，原因作为随后的普通提示发出。卡片不会在未发送时声称已发送，也不会被无按钮的提示卡取代。
+- `pause|resume`、`--budget`、单独的原生清除关键字作为完成条件，以及未识别内容，都回带提示的控制卡，不发送。
+
+Claude Goal 页面显式设置 `CatalogBackend=claude`，按钮与表单因此 stamp 为 `goal.claude.<mode>`；不设置时 projector 默认按 Codex stamp，回调会被判为过期入口。不更改 callback schema、owner 分类或 lifecycle stamping。执行期间发送类 Goal 动作排队，`/stop` 是立即中断出口。Review/helper 会话的 Goal 拒绝只返回 notice；卡片入口下该 notice 会按通用规则取代当前卡。
 
 ## 2. 双 Guardrail 规则
 

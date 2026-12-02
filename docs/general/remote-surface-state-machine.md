@@ -1,8 +1,8 @@
 # Remote Surface 核心状态机
 
 > Type: `general`
-> Updated: `2026-11-19`
-> Summary: Claude Stop 显式取消关联后台任务，并在原生空闲确认后释放 turn，避免后台 Bash 等待使会话永久占用。
+> Updated: `2026-12-02`
+> Summary: Claude /goal 改用与 Codex 相同的语法与卡片并映射到原生命令；打字触发的 Codex Goal 结果改为新发卡片。
 > 1. visible 但 contract mismatch 的 workspace/session 仍然可见，不会再被 `/list`、`/use`、workspace recency、target picker 直接吞掉；
 > 2. 这些 mismatch 候选不会再假装“可直接接管”；
 > 3. detached `/use`、headless exact-thread restore、workspace attach、startup resume、`/mode` backend switch、`/claudeprofile`、`/codexprofile`、`/opencodeprofile` 现在都会统一先判定 `attach visible compatible / reuse managed compatible / restart managed incompatible / fresh-start matching headless / reject`，而不是各自维护平行 continuation；
@@ -1842,11 +1842,25 @@ Feishu 群聊 surface 对 bot 能力设置有额外覆盖规则：`/mode`、prov
 
 ### 6.1.1 Claude 原生 Goal
 
-Claude headless 的 `/goal` 在 help/menu 中可见并允许 passthrough：`/goal <完成条件>` 设置或替换目标，bare `/goal` 查询，`/goal clear` 清除（原生 clear aliases 也直接透传）。Codex 的 `new/edit/pause/resume/--budget` 不映射为 Claude 控制操作。命令使用普通 `prompt.send`，保留原始换行和完成条件；其中 `[什么？]` / `[耸肩摊手]` 视为条件原文，不触发 detour，即使首次启动/重启后的 pending input replay 也保持目标会话；既可发送到当前 selected session，也可作为 `R5 NewThreadReady` 的首条输入。首次启动、route freeze、Profile/access/plan override、断连与错误均沿用普通 prompt 路径；不生成 Codex `thread/goal/*` RPC、不伪造 authoritative ThreadGoal，也不参与 Codex durable Goal queue interlock。
+Claude headless 的 `/goal` 在 help/menu 中可见，语法与卡片同 Codex。Claude 没有结构化 Goal 状态，因此每个控制动作映射为一条 Claude 原生 slash command：
 
-Claude 自己执行 evaluator 与 continuation；synthetic `Goal set` acknowledgement 和中间 assistant message 不结束 remote queue item，只有最终 native `result` 才释放 turn ownership 并继续队列。执行期间的 Goal 查询/修改/清除按普通消息排队；需要立即中断时先 `/stop`，待当前 turn 收尾后再 `/goal clear`。`/stop` 本身不承诺清除原生 Goal；恢复 Goal 的行为由 Claude CLI 管理。
+| 输入 | 行为 |
+| --- | --- |
+| bare `/goal` | 立即回 Goal 控制卡（创建 Goal / 查看状态 / 清除），不向 Claude 发送内容 |
+| `/goal status` | 发送原生 `/goal`，状态由 Claude 在会话消息中回显 |
+| `/goal new` / `/goal edit` | 打开完成条件表单；Claude 没有可预填的目标，`edit` 表单为空 |
+| `/goal new <完成条件>` / `/goal edit <完成条件>` / 表单提交 | 发送原生 `/goal <完成条件>`（设置或替换） |
+| `/goal clear` | 回确认卡，不发送 |
+| `/goal clear --confirm` | 发送原生 `/goal clear` |
+| `/goal pause` / `/goal resume` | 回错误卡：Claude Goal 不支持暂停/恢复 |
+| 完成条件含 `--budget`，或只是一个原生清除关键字（`clear/stop/off/reset/none/cancel`） | 回错误卡，不发送 |
+| `/goal <其他文本>` | 不当作完成条件，回控制卡并提示改用 `/goal new` |
 
-Review/helper 会话拒绝 Goal；存在 pending request / request capture 时拒绝 Goal 命令，避免将命令误消费为反馈；当前用户有 staged image/file 时拒绝并保留附件，提示先发送或撤回，以保证送入 Claude 的内容仍是完整原生 slash command。权限策略保持当前 Claude 会话设置。CLI 不支持 Goal、hooks 禁用或其他原生失败通过现有 assistant/result 与失败提示回显，不建立额外持久化状态。验证版本：Claude Code 2.1.322，stream-json 的查询与完整 evaluator loop 均已实测。
+发送类动作使用普通 `prompt.send`，保留完成条件的原始换行；其中 `[什么？]` / `[耸肩摊手]` 视为条件原文，不触发 detour，即使首次启动/重启后的 pending input replay 也保持目标会话（replay 的是已经映射好的原生命令）；既可发送到当前 selected session，也可作为 `R5 NewThreadReady` 的首条输入。首次启动、route freeze、Profile/access/plan override、断连与错误均沿用普通 prompt 路径；不生成 Codex `thread/goal/*` RPC、不伪造 authoritative ThreadGoal，也不参与 Codex durable Goal queue interlock。打字触发的发送只有普通队列反馈。卡片入口触发的发送总是把当前卡替换为控制卡（按钮保留）：命令确实进入队列时带确认提示和已提交的完成条件；普通 prompt 路径拒绝或推迟了这次发送（未接管、目标会话未就绪、room 派发受阻、等待启动后 replay 等）时，控制卡改为错误提示「还没有发送给 Claude」，原因由随后的普通提示给出，不显示已提交内容。
+
+Claude 自己执行 evaluator 与 continuation；synthetic `Goal set` acknowledgement 和中间 assistant message 不结束 remote queue item，只有最终 native `result` 才释放 turn ownership 并继续队列。执行期间的发送类 Goal 动作（查询/修改/清除）按普通消息排队，打开控制卡、表单和确认卡不受影响；需要立即中断时先 `/stop`，待当前 turn 收尾后再 `/goal clear`。`/stop` 本身不承诺清除原生 Goal；恢复 Goal 的行为由 Claude CLI 管理。
+
+Review/helper 会话拒绝 Goal；存在 pending request / request capture 时拒绝发送类 Goal 动作，避免将命令误消费为反馈；当前用户有 staged image/file 时拒绝并保留附件，提示先发送或撤回，以保证送入 Claude 的内容仍是完整原生 slash command。这两类拒绝在打字入口返回 notice；在卡片入口则把当前卡替换为带拒绝原因的控制卡，按钮保留，处理完后可直接重试。Review/helper 会话的拒绝在两种入口都只返回 notice。权限策略保持当前 Claude 会话设置。CLI 不支持 Goal、hooks 禁用或其他原生失败通过现有 assistant/result 与失败提示回显，不建立额外持久化状态。验证版本：Claude Code 2.1.322，stream-json 的查询与完整 evaluator loop 均已实测。
 
 ### 6.2 覆盖门禁
 
@@ -2093,6 +2107,8 @@ retained-offline overlay 额外规则：
 2026-08-15 #896 补充：Codex Goal 用户控制面已接入现有命令卡体系。`/goal` 是 config-flow slash command（复用 `FeishuCatalogConfigView` / `FeishuPageView` / 菜单三态 / owner card 状态机）：bare `/goal` 发 `thread/goal/get`（`user_control` provenance）并回显 Goal 状态页；`/goal new|edit <目标> [--budget N]` 创建/编辑，`/goal pause|resume` 动态生效，`/goal clear` 先出确认卡、`--confirm` 后清除；Codex 路径无精确 selected thread / Review/helper 会话 fail closed；Claude 路径见 6.1.1。用户动作携带 `user_control`，会撤销 queue interlock 的自动恢复所有权；状态页通过现有 `pageEvent` inline replace 刷新，不新建第二套卡片 carrier。
 
 2026-08-15 #896 review 修复补充：确认卡/编辑表单打开时在服务端暂存当前 thread 的 Goal fingerprint（createdAt/objective/budget），执行 `clear --confirm` / `new|edit` 前先与最新 thread Goal 比对，漂移则取消操作并出错误卡，避免外部 mutation 窗口内的误清/误改；goal 命令 dispatch 失败会清理 pending `goalUserCommands` 并回错误卡，不再静默丢弃；卡片入口触发的 loading 与结果卡通过 `MessageID + Patchable` 在同一 message 上 patch，不残留无按钮死卡；错误卡复用 config 命令 builder（非 sealed），失败原因不伪装成 no-goal 状态。
+
+2026-12-02 补充：上述同 message patch 只适用于卡片入口（动作携带 `CardDaemonLifecycleID`）。打字触发的 `/goal ...` 没有可 patch 的卡，其 `MessageID` 是用户的文本消息；此前 loading/结果/失败页仍对它 patch，被飞书以 230001 拒绝，用户看不到任何回应。现在打字入口不发 loading 页，结果与失败页作为新卡发送。`/goal status` 等价于 bare `/goal`；`/goal` 后跟未识别内容仍只做状态查询、不设置目标，状态卡附带提示改用 `/goal new`。Goal 卡片按钮改为可渲染的命令文本按钮，细节见 `feishu-card-ui-state-machine.md`。
 
 ## 11. Persistent Side mode overlay
 

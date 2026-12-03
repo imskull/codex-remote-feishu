@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,7 @@ func (a *App) applyIngressActionLocked(action control.Action) []eventcontract.Ev
 	case control.ActionTextMessage:
 		prepared, err := a.prepareInboundTextFilesActionLocked(action)
 		if err != nil {
+			log.Printf("prepare inbound text files failed: surface=%s message=%s err=%v", action.SurfaceSessionID, action.MessageID, err)
 			a.ensureSurfaceRouteForNotice(action)
 			return []eventcontract.Event{{
 				Kind:             eventcontract.KindNotice,
@@ -48,6 +50,7 @@ func (a *App) applyIngressActionLocked(action control.Action) []eventcontract.Ev
 func (a *App) applyIngressFileActionLocked(action control.Action) []eventcontract.Event {
 	prepared, err := a.prepareInboundFileActionLocked(action)
 	if err != nil {
+		log.Printf("prepare inbound file failed: surface=%s message=%s file=%s err=%v", action.SurfaceSessionID, action.MessageID, action.FileName, err)
 		a.ensureSurfaceRouteForNotice(action)
 		return []eventcontract.Event{{
 			Kind:             eventcontract.KindNotice,
@@ -236,13 +239,54 @@ func sanitizeInboundWorkspaceFileName(name string) string {
 	if name == "" || name == "." || name == ".." {
 		return "attachment.bin"
 	}
+	if isWindowsReservedDeviceName(name) {
+		return "_" + name
+	}
 	return name
+}
+
+// isWindowsReservedDeviceName reports whether Windows would resolve name to a
+// device (NUL, CON, COM1, ...) instead of a file. Writing an inbound file to
+// such a path "succeeds" while discarding its content.
+func isWindowsReservedDeviceName(name string) bool {
+	stem, _, _ := strings.Cut(name, ".")
+	stem = strings.ToUpper(strings.TrimRight(stem, " "))
+	switch stem {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	if len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) {
+		return stem[3] >= '1' && stem[3] <= '9'
+	}
+	return false
 }
 
 func moveFileWithFallback(srcPath, dstPath string) error {
 	if err := os.Rename(srcPath, dstPath); err == nil {
 		return nil
 	}
+	return copyFileThenRemoveSource(srcPath, dstPath)
+}
+
+// copyFileThenRemoveSource is the cross-volume fallback for os.Rename. Both
+// handles must be closed before the source is removed: Windows refuses to
+// delete a file that is still open.
+func copyFileThenRemoveSource(srcPath, dstPath string) error {
+	if err := copyFileContents(srcPath, dstPath); err != nil {
+		return err
+	}
+	// The destination now holds the file. A source that cannot be removed is a
+	// staging leak, not a reason to throw the delivered copy away.
+	if err := os.Remove(srcPath); err != nil {
+		log.Printf("remove staged inbound file after copy failed: path=%s err=%v", srcPath, err)
+	}
+	return nil
+}
+
+// copyFileContents copies srcPath to dstPath. On failure it removes the
+// destination only if this call opened it, so a failure before that point
+// leaves any file already at dstPath untouched.
+func copyFileContents(srcPath, dstPath string) error {
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return err
@@ -252,17 +296,16 @@ func moveFileWithFallback(srcPath, dstPath string) error {
 	if err != nil {
 		return err
 	}
-	copyErr := func() error {
-		if _, err := io.Copy(dst, src); err != nil {
-			_ = dst.Close()
-			return err
-		}
-		return dst.Close()
-	}()
-	if copyErr != nil {
-		return copyErr
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+		return err
 	}
-	return os.Remove(srcPath)
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(dstPath)
+		return err
+	}
+	return nil
 }
 
 func removeInboundWorkspaceFile(path string) error {

@@ -206,3 +206,35 @@ func TestShellCommandRuntimeRejectsSymlinkedPayloadRoot(t *testing.T) {
 		t.Fatalf("payload was written through symlink: %#v", entries)
 	}
 }
+
+// A payload that fails to write must not stay on disk. On Windows the file can
+// only be removed once its handle is closed.
+func TestDiscardShellPayloadFileRemovesStillOpenFile(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "payload-*.json")
+	if err != nil {
+		t.Fatalf("create payload file: %v", err)
+	}
+	if _, err := file.WriteString("partial payload"); err != nil {
+		t.Fatalf("write payload file: %v", err)
+	}
+
+	discardShellPayloadFile(file)
+
+	if _, err := os.Stat(file.Name()); !os.IsNotExist(err) {
+		t.Fatalf("expected discarded payload to be removed, stat err = %v", err)
+	}
+}
+
+func TestFillShellPayloadFileFailsOnClosedFile(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "payload-*.json")
+	if err != nil {
+		t.Fatalf("create payload file: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close payload file: %v", err)
+	}
+
+	if err := fillShellPayloadFile(file, "payload"); err == nil {
+		t.Fatal("expected filling a closed payload file to fail")
+	}
+}

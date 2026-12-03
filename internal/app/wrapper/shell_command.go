@@ -261,20 +261,35 @@ func (r *shellCommandRuntime) writePayload(payload string) (string, error) {
 		return "", fmt.Errorf("create shell command payload: %w", err)
 	}
 	path := file.Name()
-	defer func() { _ = file.Close() }()
-	if err := file.Chmod(0o600); err != nil {
-		_ = os.Remove(path)
-		return "", fmt.Errorf("protect shell command payload: %w", err)
+	if err := fillShellPayloadFile(file, payload); err != nil {
+		discardShellPayloadFile(file)
+		return "", err
 	}
-	if _, err := file.WriteString(payload); err != nil {
+	if err := file.Close(); err != nil {
 		_ = os.Remove(path)
-		return "", fmt.Errorf("write shell command payload: %w", err)
-	}
-	if err := file.Sync(); err != nil {
-		_ = os.Remove(path)
-		return "", fmt.Errorf("sync shell command payload: %w", err)
+		return "", fmt.Errorf("close shell command payload: %w", err)
 	}
 	return path, nil
+}
+
+func fillShellPayloadFile(file *os.File, payload string) error {
+	if err := file.Chmod(0o600); err != nil {
+		return fmt.Errorf("protect shell command payload: %w", err)
+	}
+	if _, err := file.WriteString(payload); err != nil {
+		return fmt.Errorf("write shell command payload: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("sync shell command payload: %w", err)
+	}
+	return nil
+}
+
+// discardShellPayloadFile closes file before removing it: Windows refuses to
+// delete a file that is still open, which would leave the payload on disk.
+func discardShellPayloadFile(file *os.File) {
+	_ = file.Close()
+	_ = os.Remove(file.Name())
 }
 
 func detectLocalShell(env []string, goos string) (localShellKind, string, bool) {

@@ -103,6 +103,20 @@ func TestCopyFileThenRemoveSourceKeepsDestinationWhenSourceRemovalFails(t *testi
 	}
 }
 
+func TestSanitizeInboundWorkspaceFileNameReplacesWindowsIllegalCharacters(t *testing.T) {
+	cases := map[string]string{
+		`what?.txt`:       "what-.txt",
+		`a*b"c<d>e|f.txt`: "a-b-c-d-e-f.txt",
+		"tab\tname.txt":   "tab-name.txt",
+		"plain name.txt":  "plain name.txt",
+	}
+	for name, want := range cases {
+		if got := sanitizeInboundWorkspaceFileName(name); got != want {
+			t.Errorf("sanitizeInboundWorkspaceFileName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestSanitizeInboundWorkspaceFileNameEscapesWindowsDeviceNames(t *testing.T) {
 	cases := map[string]string{
 		"nul":         "_nul",

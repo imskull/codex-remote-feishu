@@ -451,6 +451,25 @@ func (g *LiveGateway) downloadImage(ctx context.Context, messageID, imageKey str
 	return target, mimeType, nil
 }
 
+// stagedFileNameReplacer neutralizes characters a sender's file name may carry
+// but a local path may not: separators, control whitespace, and the ones
+// Windows rejects or reinterprets. A ':' is the dangerous one there, since NTFS
+// reads "a:b.pdf" as stream "b.pdf" of an empty file "a".
+var stagedFileNameReplacer = strings.NewReplacer(
+	"\n", "-", "\r", "-", "\t", "-",
+	"\\", "-", "/", "-",
+	":", "-", "*", "-", "?", "-", "\"", "-", "<", "-", ">", "-", "|", "-",
+)
+
+// stagedFileTempPattern builds the os.CreateTemp pattern for a downloaded file.
+func stagedFileTempPattern(fileName string) string {
+	trimmed := strings.TrimSpace(fileName)
+	if trimmed == "" {
+		return "codex-remote-file-*"
+	}
+	return stagedFileNameReplacer.Replace(trimmed) + "-*"
+}
+
 func (g *LiveGateway) downloadFile(ctx context.Context, messageID, fileKey, fileName string) (string, error) {
 	resp, err := DoSDK(ctx, g.broker, CallSpec{
 		GatewayID: g.config.GatewayID,
@@ -487,11 +506,7 @@ func (g *LiveGateway) downloadFile(ctx context.Context, messageID, fileKey, file
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	pattern := "codex-remote-file-*"
-	if trimmed := strings.TrimSpace(fileName); trimmed != "" {
-		pattern = strings.NewReplacer("\n", "-", "\r", "-", "\\", "-", "/", "-").Replace(trimmed) + "-*"
-	}
-	file, err := os.CreateTemp(dir, pattern)
+	file, err := os.CreateTemp(dir, stagedFileTempPattern(fileName))
 	if err != nil {
 		return "", err
 	}

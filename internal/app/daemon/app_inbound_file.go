@@ -270,7 +270,13 @@ func sanitizeInboundWorkspaceFileName(name string) string {
 	if name == "" || name == "." || name == ".." {
 		return "attachment.bin"
 	}
-	name = strings.NewReplacer("\n", "-", "\r", "-", "\\", "-", "/", "-", "\t", "-", ":", "-").Replace(name)
+	// Besides separators and control whitespace, replace what Windows rejects in
+	// a file name, so a name that is legal for the sender still materializes.
+	name = strings.NewReplacer(
+		"\n", "-", "\r", "-", "\t", "-",
+		"\\", "-", "/", "-",
+		":", "-", "*", "-", "?", "-", "\"", "-", "<", "-", ">", "-", "|", "-",
+	).Replace(name)
 	name = strings.TrimSpace(name)
 	if name == "" || name == "." || name == ".." {
 		return "attachment.bin"

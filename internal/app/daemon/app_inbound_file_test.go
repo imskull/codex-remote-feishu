@@ -144,6 +144,89 @@ func TestHandleTextActionWithQuotedFileMaterializesIntoWorkspaceInput(t *testing
 	}
 }
 
+// When one attachment of a text message cannot be staged the whole message is
+// rejected, so neither the workspace files it created nor the downloads still
+// in the staging dir may be left behind. A file an earlier queued message
+// already quoted lives at the same workspace path and must survive: text
+// attachments are not tracked on the surface, so nothing else protects it.
+func TestHandleTextActionDiscardsOnlyItsOwnAttachmentsWhenOneFailsToStage(t *testing.T) {
+	workspaceRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspaceRoot, ".git", "info"), 0o755); err != nil {
+		t.Fatalf("MkdirAll(.git/info): %v", err)
+	}
+	incomingDir := t.TempDir()
+	quotedPath := filepath.Join(incomingDir, "quoted.txt")
+	firstPath := filepath.Join(incomingDir, "first.txt")
+	requotedPath := filepath.Join(incomingDir, "quoted-again.txt")
+	missingPath := filepath.Join(incomingDir, "missing.txt")
+	pendingPath := filepath.Join(incomingDir, "pending.txt")
+	for _, path := range []string{quotedPath, firstPath, requotedPath, pendingPath} {
+		if err := os.WriteFile(path, []byte("payload"), 0o600); err != nil {
+			t.Fatalf("WriteFile(%s): %v", path, err)
+		}
+	}
+
+	app := New(":0", ":0", &recordingGateway{}, serverIdentityForTest())
+	app.service.UpsertInstance(&state.InstanceRecord{
+		InstanceID:    "inst-1",
+		DisplayName:   "repo",
+		WorkspaceRoot: workspaceRoot,
+		WorkspaceKey:  workspaceRoot,
+		ShortName:     "repo",
+		Online:        true,
+		Threads:       map[string]*state.ThreadRecord{},
+	})
+	app.service.ApplySurfaceAction(control.Action{Kind: control.ActionAttachInstance, SurfaceSessionID: "surface-1", ChatID: "chat-1", ActorUserID: "user-1", InstanceID: "inst-1"})
+
+	textAction := func(messageID string, files ...control.ActionFileAttachment) control.Action {
+		return control.Action{
+			Kind:             control.ActionTextMessage,
+			GatewayID:        "app-1",
+			SurfaceSessionID: "surface-1",
+			ChatID:           "chat-1",
+			ActorUserID:      "user-1",
+			MessageID:        messageID,
+			Text:             "请读取这些文件",
+			Inputs:           []agentproto.Input{{Type: agentproto.InputText, Text: "请读取这些文件"}},
+			Files:            files,
+		}
+	}
+
+	app.handleAction(context.Background(), textAction("msg-text-1",
+		control.ActionFileAttachment{SourceMessageID: "msg-quoted", LocalPath: quotedPath, FileName: "quoted.txt"},
+	))
+	inbox := filepath.Join(workspaceRoot, ".codex-remote", "inbox", "feishu-files")
+	quotedTarget := filepath.Join(inbox, "msg-quoted", "quoted.txt")
+	if _, err := os.Stat(quotedTarget); err != nil {
+		t.Fatalf("expected first text message to materialize its quoted file: %v", err)
+	}
+	surface := app.service.Surface("surface-1")
+	if surface == nil || len(surface.QueueItems) != 1 {
+		t.Fatalf("expected first text message to be queued, got %#v", surface)
+	}
+
+	app.handleAction(context.Background(), textAction("msg-text-2",
+		control.ActionFileAttachment{SourceMessageID: "msg-first", LocalPath: firstPath, FileName: "first.txt"},
+		control.ActionFileAttachment{SourceMessageID: "msg-quoted", LocalPath: requotedPath, FileName: "quoted.txt"},
+		control.ActionFileAttachment{SourceMessageID: "msg-missing", LocalPath: missingPath, FileName: "missing.txt"},
+		control.ActionFileAttachment{SourceMessageID: "msg-pending", LocalPath: pendingPath, FileName: "pending.txt"},
+	))
+
+	if _, err := os.Stat(filepath.Join(inbox, "msg-first")); !os.IsNotExist(err) {
+		t.Fatalf("expected attachment this message created to be discarded, stat err = %v", err)
+	}
+	if _, err := os.Stat(pendingPath); !os.IsNotExist(err) {
+		t.Fatalf("expected not-yet-materialized attachment to be discarded, stat err = %v", err)
+	}
+	if _, err := os.Stat(quotedTarget); err != nil {
+		t.Fatalf("expected file quoted by the earlier queued message to survive: %v", err)
+	}
+	surface = app.service.Surface("surface-1")
+	if surface == nil || len(surface.QueueItems) != 1 {
+		t.Fatalf("expected only the first text message to stay queued, got %#v", surface)
+	}
+}
+
 func TestHandleFileActionWithoutAttachmentCleansTempFile(t *testing.T) {
 	incomingDir := t.TempDir()
 	incomingPath := filepath.Join(incomingDir, "spec.pdf")

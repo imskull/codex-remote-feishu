@@ -48,7 +48,7 @@ func (a *App) applyIngressActionLocked(action control.Action) []eventcontract.Ev
 }
 
 func (a *App) applyIngressFileActionLocked(action control.Action) []eventcontract.Event {
-	prepared, err := a.prepareInboundFileActionLocked(action)
+	prepared, _, err := a.prepareInboundFileActionLocked(action)
 	if err != nil {
 		log.Printf("prepare inbound file failed: surface=%s message=%s file=%s err=%v", action.SurfaceSessionID, action.MessageID, action.FileName, err)
 		a.ensureSurfaceRouteForNotice(action)
@@ -73,37 +73,42 @@ func (a *App) applyIngressFileActionLocked(action control.Action) []eventcontrac
 	}
 	return events
 }
-func (a *App) prepareInboundFileActionLocked(action control.Action) (control.Action, error) {
+
+// prepareInboundFileActionLocked moves a downloaded file into the attached
+// workspace. created reports whether that put a file at a workspace path where
+// none existed before; it stays false when an earlier message already had a
+// file there (the same message quoted again) or when nothing was moved.
+func (a *App) prepareInboundFileActionLocked(action control.Action) (prepared control.Action, created bool, err error) {
 	path := strings.TrimSpace(action.LocalPath)
 	if action.Kind != control.ActionFileMessage || path == "" {
-		return action, nil
+		return action, false, nil
 	}
 	surface := a.service.Surface(action.SurfaceSessionID)
 	if surface == nil {
-		return action, nil
+		return action, false, nil
 	}
 	inst := a.service.Instance(strings.TrimSpace(surface.AttachedInstanceID))
 	if inst == nil {
-		return action, nil
+		return action, false, nil
 	}
 	workspaceRoot := state.NormalizeWorkspaceKey(inst.WorkspaceRoot)
 	if workspaceRoot == "" {
-		return action, fmt.Errorf("attached instance %s missing workspace root", strings.TrimSpace(inst.InstanceID))
+		return action, false, fmt.Errorf("attached instance %s missing workspace root", strings.TrimSpace(inst.InstanceID))
 	}
-	finalPath, err := materializeInboundWorkspaceFile(workspaceRoot, action.MessageID, action.FileName, path)
+	finalPath, created, err := materializeInboundWorkspaceFile(workspaceRoot, action.MessageID, action.FileName, path)
 	if err != nil {
 		_ = removeInboundWorkspaceFile(path)
-		return action, err
+		return action, false, err
 	}
 	if err := ensureWorkspaceContextGitExclude(workspaceRoot); err != nil {
 		_ = removeInboundWorkspaceFile(finalPath)
-		return action, err
+		return action, false, err
 	}
 	action.LocalPath = finalPath
 	if strings.TrimSpace(action.FileName) == "" {
 		action.FileName = filepath.Base(finalPath)
 	}
-	return action, nil
+	return action, created, nil
 }
 
 func (a *App) prepareInboundTextFilesActionLocked(action control.Action) (control.Action, error) {
@@ -111,7 +116,10 @@ func (a *App) prepareInboundTextFilesActionLocked(action control.Action) (contro
 		return action, nil
 	}
 	preparedFiles := make([]control.ActionFileAttachment, 0, len(action.Files))
-	for _, file := range action.Files {
+	// Workspace files this message created; only these may be removed again if
+	// a later attachment fails.
+	var createdFiles []control.ActionFileAttachment
+	for index, file := range action.Files {
 		path := strings.TrimSpace(file.LocalPath)
 		if path == "" {
 			continue
@@ -120,7 +128,7 @@ func (a *App) prepareInboundTextFilesActionLocked(action control.Action) (contro
 		if sourceMessageID == "" {
 			sourceMessageID = action.MessageID
 		}
-		prepared, err := a.prepareInboundFileActionLocked(control.Action{
+		prepared, created, err := a.prepareInboundFileActionLocked(control.Action{
 			Kind:             control.ActionFileMessage,
 			GatewayID:        action.GatewayID,
 			SurfaceSessionID: action.SurfaceSessionID,
@@ -132,22 +140,46 @@ func (a *App) prepareInboundTextFilesActionLocked(action control.Action) (contro
 			Inbound:          action.Inbound,
 		})
 		if err != nil {
+			a.discardInboundTextFiles(action.SurfaceSessionID, createdFiles)
+			a.discardInboundTextFiles(action.SurfaceSessionID, action.Files[index+1:])
 			return action, err
 		}
 		if strings.TrimSpace(prepared.LocalPath) == "" {
 			continue
 		}
-		preparedFiles = append(preparedFiles, control.ActionFileAttachment{
+		attachment := control.ActionFileAttachment{
 			SourceMessageID: sourceMessageID,
 			LocalPath:       prepared.LocalPath,
 			FileName:        prepared.FileName,
-		})
+		}
+		preparedFiles = append(preparedFiles, attachment)
+		if created {
+			createdFiles = append(createdFiles, attachment)
+		}
 	}
 	if prompt := inboundFileAttachmentPrompt(preparedFiles); prompt != "" {
 		fileInput := agentproto.Input{Type: agentproto.InputText, Text: prompt}
 		action.Inputs = append([]agentproto.Input{fileInput}, action.Inputs...)
 	}
 	return action, nil
+}
+
+// discardInboundTextFiles removes attachments of a text message whose staging
+// failed part-way. The message is rejected as a whole, so the workspace files
+// it created and the downloads still waiting in the staging dir would otherwise
+// be left behind. Callers must not pass a workspace file that existed before
+// this message: text attachments are not tracked on the surface, so an earlier
+// queued message quoting the same file may still point at it.
+func (a *App) discardInboundTextFiles(surfaceID string, files []control.ActionFileAttachment) {
+	for _, file := range files {
+		path := strings.TrimSpace(file.LocalPath)
+		if path == "" {
+			continue
+		}
+		if err := removeInboundWorkspaceFile(path); err != nil {
+			a.debugf("cleanup abandoned inbound text file failed: surface=%s message=%s path=%s err=%v", surfaceID, file.SourceMessageID, path, err)
+		}
+	}
 }
 
 func inboundFileAttachmentPrompt(files []control.ActionFileAttachment) string {
@@ -191,11 +223,13 @@ func (a *App) inboundFileRetainedLocked(surfaceID, sourceMessageID, path string)
 	return false
 }
 
-func materializeInboundWorkspaceFile(workspaceRoot, messageID, fileName, srcPath string) (string, error) {
+// materializeInboundWorkspaceFile moves srcPath to its workspace inbox path and
+// returns that path. created reports whether no file existed there before.
+func materializeInboundWorkspaceFile(workspaceRoot, messageID, fileName, srcPath string) (targetPath string, created bool, err error) {
 	workspaceRoot = state.NormalizeWorkspaceKey(workspaceRoot)
 	srcPath = strings.TrimSpace(srcPath)
 	if workspaceRoot == "" || srcPath == "" {
-		return "", fmt.Errorf("invalid inbound file materialization input")
+		return "", false, fmt.Errorf("invalid inbound file materialization input")
 	}
 	messageSegment := sanitizeInboundWorkspacePathSegment(messageID)
 	if messageSegment == "" {
@@ -203,17 +237,19 @@ func materializeInboundWorkspaceFile(workspaceRoot, messageID, fileName, srcPath
 	}
 	fileSegment := sanitizeInboundWorkspaceFileName(fileName)
 	targetDir := filepath.Join(workspaceRoot, workspaceSurfaceContextDir, inboundWorkspaceFileInboxDir, inboundWorkspaceFileSource, messageSegment)
-	targetPath := filepath.Join(targetDir, fileSegment)
+	targetPath = filepath.Join(targetDir, fileSegment)
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if sameCleanPath(srcPath, targetPath) {
-		return targetPath, nil
+		return targetPath, false, nil
 	}
+	_, statErr := os.Lstat(targetPath)
+	created = os.IsNotExist(statErr)
 	if err := moveFileWithFallback(srcPath, targetPath); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return targetPath, nil
+	return targetPath, created, nil
 }
 
 func sanitizeInboundWorkspacePathSegment(value string) string {

@@ -310,7 +310,7 @@ func TestBuildConfigCommandViewStatePopulatesModelCatalogOptions(t *testing.T) {
 	if view.Config == nil {
 		t.Fatal("expected config view")
 	}
-	if got := view.Config.FormOptions; len(got) != 2 || got[0].Value != "first-model" || got[1].Value != "second-model" {
+	if got := view.Config.FormOptions; len(got) != 3 || got[0].Value != "first-model" || got[1].Value != "second-model" || got[2].Value != builtInModelMenuValue {
 		t.Fatalf("expected visible dynamic model options in upstream order, got %#v", got)
 	}
 }
@@ -415,7 +415,7 @@ func TestBuildConfigCommandViewStateKeepsDynamicCatalogForGPTCodexAPIProfile(t *
 	if view.Config == nil {
 		t.Fatal("expected config view")
 	}
-	if got := view.Config.FormOptions; len(got) != 2 || got[0].Value != "gpt-5.5" || got[1].Value != "gpt-5.5-mini" {
+	if got := view.Config.FormOptions; len(got) != 3 || got[0].Value != "gpt-5.5" || got[1].Value != "gpt-5.5-mini" || got[2].Value != builtInModelMenuValue {
 		t.Fatalf("expected dynamic GPT profile model options, got %#v", got)
 	}
 }

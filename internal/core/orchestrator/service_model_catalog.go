@@ -66,12 +66,13 @@ func (s *Service) modelCatalogCommandOptions(surface *state.SurfaceConsoleRecord
 			}
 		}
 	}
-	if inst == nil || inst.ModelCatalog == nil || len(inst.ModelCatalog.Entries) == 0 {
-		return nil, false
+	var catalogEntries []agentproto.ModelCatalogEntry
+	if inst != nil && inst.ModelCatalog != nil {
+		catalogEntries = inst.ModelCatalog.Entries
 	}
-	entries := make([]agentproto.ModelCatalogEntry, 0, len(inst.ModelCatalog.Entries))
+	entries := make([]agentproto.ModelCatalogEntry, 0, len(catalogEntries)+1)
 	labelCounts := map[string]int{}
-	for _, entry := range inst.ModelCatalog.Entries {
+	for _, entry := range catalogEntries {
 		model := strings.TrimSpace(entry.Model)
 		if model == "" || entry.Hidden {
 			continue
@@ -79,6 +80,9 @@ func (s *Service) modelCatalogCommandOptions(surface *state.SurfaceConsoleRecord
 		entry.Model = model
 		entry.DisplayName = strings.TrimSpace(entry.DisplayName)
 		entries = append(entries, entry)
+	}
+	entries = s.withBuiltInModelMenuOption(surface, inst, entries)
+	for _, entry := range entries {
 		labelCounts[modelCatalogOptionBaseLabel(entry)]++
 	}
 	options := make([]control.CommandCatalogFormFieldOption, 0, len(entries))
@@ -378,22 +382,26 @@ func (s *Service) maybeModelCatalogStatusText(surface *state.SurfaceConsoleRecor
 		}
 	}
 	if truncated {
-		return "info", "模型列表较长，当前只显示前 50 个；没有出现在下拉里的模型仍可手动输入完整名称。"
+		return "info", "模型列表较长，当前最多显示 50 个；没有出现在下拉里的模型仍可手动输入完整名称。"
+	}
+	manualHint := "请手动输入模型名。"
+	if s.builtInModelMenuAvailable(surface, inst) {
+		manualHint = "可选择预设模型 GPT-6.3 Astra，也可手动输入模型名。"
 	}
 	if inst == nil {
-		return "info", "当前还没有接管 Codex 实例，暂时只能手动输入模型名。"
+		return "info", "当前还没有接管 Codex 实例；" + manualHint
 	}
 	if inst.ModelCatalog == nil {
-		return "info", "正在后台刷新可用模型列表；刷新完成前可手动输入模型名。"
+		return "info", "正在后台刷新可用模型列表；" + manualHint
 	}
 	if inst.ModelCatalog.Unsupported {
-		return "info", "当前 Codex 实例暂不支持动态模型列表；请手动输入模型名。"
+		return "info", "当前 Codex 实例暂不支持动态模型列表；" + manualHint
 	}
 	if strings.TrimSpace(inst.ModelCatalog.ErrorMessage) != "" && len(inst.ModelCatalog.Entries) == 0 {
-		return "info", "模型列表刷新失败；请手动输入模型名。"
+		return "info", "模型列表刷新失败；" + manualHint
 	}
 	if len(inst.ModelCatalog.Entries) == 0 {
-		return "info", "当前模型列表为空；请手动输入模型名。"
+		return "info", "当前模型列表为空；" + manualHint
 	}
 	return "", ""
 }

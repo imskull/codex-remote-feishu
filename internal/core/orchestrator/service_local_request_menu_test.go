@@ -509,7 +509,7 @@ func TestBareReasoningCommandPreservesCatalogVariantFromAction(t *testing.T) {
 	}
 }
 
-func TestBareModelCommandWithoutCatalogBuildsManualFormOnly(t *testing.T) {
+func TestBareModelCommandWithoutCatalogBuildsPresetAndManualForms(t *testing.T) {
 	now := time.Date(2026, 4, 3, 12, 0, 0, 0, time.UTC)
 	svc := newServiceForTest(&now)
 	svc.MaterializeSurface("surface-1", "app-1", "chat-1", "user-1")
@@ -538,10 +538,14 @@ func TestBareModelCommandWithoutCatalogBuildsManualFormOnly(t *testing.T) {
 	if catalog.CommandID != control.FeishuCommandModel {
 		t.Fatalf("expected model command page, got %#v", catalog)
 	}
-	if len(catalog.Sections) != 1 {
-		t.Fatalf("expected only manual section without dynamic catalog, got %#v", catalog.Sections)
+	if len(catalog.Sections) != 2 {
+		t.Fatalf("expected preset and manual sections without dynamic catalog, got %#v", catalog.Sections)
 	}
-	manual := catalog.Sections[0].Entries[0]
+	preset := catalog.Sections[0].Entries[0].Form
+	if preset == nil || len(preset.Field.Options) != 1 || preset.Field.Options[0].Value != builtInModelMenuValue {
+		t.Fatalf("expected Astra preset without catalog, got %#v", preset)
+	}
+	manual := catalog.Sections[1].Entries[0]
 	if manual.Form == nil || manual.Form.CommandText != "/model" {
 		t.Fatalf("expected manual model form, got %#v", manual)
 	}
@@ -596,10 +600,10 @@ func TestBareModelCommandUsesDynamicCatalogOptions(t *testing.T) {
 		t.Fatalf("expected preset form to use select_static, got %#v", preset.Form.Field)
 	}
 	options := preset.Form.Field.Options
-	if len(options) != 3 {
+	if len(options) != 4 {
 		t.Fatalf("expected hidden model to be filtered, got %#v", options)
 	}
-	wantValues := []string{"gpt-5.6", "gpt-5.6-codex", "gpt-5.5-mini"}
+	wantValues := []string{"gpt-5.6", "gpt-5.6-codex", "gpt-5.5-mini", builtInModelMenuValue}
 	for i, want := range wantValues {
 		if options[i].Value != want {
 			t.Fatalf("option %d value = %q, want %q: %#v", i, options[i].Value, want, options)

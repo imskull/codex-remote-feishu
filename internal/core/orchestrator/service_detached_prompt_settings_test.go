@@ -23,7 +23,7 @@ func TestDetachedFeishuPrivatePromptSettingViewsFollowBackendRuntimeRequirements
 			name:               "codex model allows manual input",
 			contract:           state.HeadlessCodexSurfaceBackendContract(state.NativeCodexProfileID),
 			commandID:          control.FeishuCommandModel,
-			wantStatusContains: "只能手动输入模型名",
+			wantStatusContains: "可选择预设模型 GPT-6.3 Astra，也可手动输入模型名",
 		},
 		{
 			name:               "codex reasoning allows unvalidated input",

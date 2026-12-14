@@ -39,8 +39,8 @@ process.stdin.on('data', async chunk => {
       return `url(data:font/woff2;base64,${fs.readFileSync(file).toString('base64')})`;
     });
     // Lark presents markdown images as full-width blocks. Give every formula a
-    // card-width white canvas so short inline expressions retain normal size.
-    await page.setContent('<!doctype html><meta charset="utf-8"><style>body{margin:0;background:white;color:#172b4d}#math{display:inline-block;box-sizing:border-box;min-width:580px;max-width:1600px;line-height:1.2}#math.display{padding:8px;font-size:20px;text-align:center}#math.inline{padding:4px;font-size:16px;text-align:left}.katex-display{margin:0}</style><div id="math"></div>');
+    // card-width white canvas so Lark preserves the requested one-fifth scale.
+    await page.setContent('<!doctype html><meta charset="utf-8"><style>body{margin:0;background:white;color:#172b4d}#math{display:inline-block;box-sizing:border-box;min-width:580px;max-width:1600px;line-height:1.2}#math.display{padding:1.6px;font-size:4px;text-align:center}#math.inline{padding:0.8px;font-size:3.2px;text-align:left}.katex-display{margin:0}</style><div id="math"></div>');
     await page.addStyleTag({ content: css });
     await page.addScriptTag({ path: path.join(katexRoot, 'dist/katex.min.js') });
     const results = [];

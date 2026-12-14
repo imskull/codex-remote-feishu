@@ -2,6 +2,7 @@ package feishu
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -112,9 +113,9 @@ func TestFinalMathDocumentUsesImageReferencesAndLiteralFallback(t *testing.T) {
 	source := `Inline $x^2$ and display \[\frac{a}{b}\].`
 	ops := projectFinalReplyCards("app", "s", "oc", "", "Final", "", source, nil)
 	op := ops[0]
-	op.finalMathImages = map[finalMathCacheKey]string{{Source: "x^2"}: "img_v3_inline", {Source: `\frac{a}{b}`, Display: true}: "img_v3_display"}
+	op.finalMathImages = map[finalMathCacheKey]finalMathAsset{{Source: "x^2"}: {Key: "img_v3_inline", Width: 60, Height: 20}, {Source: `\frac{a}{b}`, Display: true}: {Key: "img_v3_display", Width: 100, Height: 40}}
 	data, _ := json.Marshal(renderOperationCard(op, cardEnvelopeV2))
-	if !strings.Contains(string(data), "![Equation](img_v3_inline)") || !strings.Contains(string(data), "![Equation](img_v3_display)") {
+	if !strings.Contains(string(data), "img_v3_inline") || !strings.Contains(string(data), "img_v3_display") {
 		t.Fatalf("missing images: %s", data)
 	}
 	if strings.Contains(string(data), "CRFMATH_") {
@@ -140,5 +141,43 @@ func TestFinalMathSafeSplit(t *testing.T) {
 	}
 	if got := finalMathSafeSplit("CRFMATH_literal_ENDMATH", 10); got != 10 {
 		t.Fatal("literal user text must not become an atomic marker")
+	}
+}
+
+func TestFinalMathNativeImagesFitOverflowTransport(t *testing.T) {
+	var source strings.Builder
+	for i := 0; i < finalMathLimit; i++ {
+		fmt.Fprintf(&source, "**Explanation %d** %s $x_{%d}$ tail.\n\n", i, strings.Repeat("text ", 100), i)
+	}
+	ops := projectFinalReplyCards("app", "s", "oc", "", "Final", "", source.String(), nil)
+	if len(ops) < 2 {
+		t.Fatal("expected overflow")
+	}
+	imageCount := 0
+	var restored strings.Builder
+	for _, op := range ops {
+		op.finalMathImages = make(map[finalMathCacheKey]finalMathAsset)
+		for _, f := range op.finalMath {
+			op.finalMathImages[finalMathCacheKey{f.Source, f.Display}] = finalMathAsset{Key: strings.Repeat("x", 200), Width: 580, Height: 999}
+		}
+		payload := renderOperationCard(op, cardEnvelopeV2)
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !feishuInteractiveMessageTransportFits(payload) {
+			t.Fatalf("native image card exceeds transport budget: %d bytes", len(data))
+		}
+		if strings.Contains(string(data), "CRFMATH_") {
+			t.Fatal("marker leaked")
+		}
+		imageCount += strings.Count(string(data), `"tag":"img"`)
+		restored.WriteString(replaceFinalMath(op.CardBody, op.finalMath, func(f finalMathFormula) string { return f.Raw }))
+	}
+	if imageCount != finalMathLimit {
+		t.Fatalf("rendered %d images", imageCount)
+	}
+	if restored.String() != source.String() {
+		t.Fatal("overflow lost source tail")
 	}
 }

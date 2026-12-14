@@ -38,9 +38,9 @@ process.stdin.on('data', async chunk => {
       const file = path.join(katexRoot, 'dist', name.replace(/["']/g, ''));
       return `url(data:font/woff2;base64,${fs.readFileSync(file).toString('base64')})`;
     });
-    // Lark presents markdown images as full-width blocks. Give every formula a
-    // card-width white canvas so Lark preserves the requested one-fifth scale.
-    await page.setContent('<!doctype html><meta charset="utf-8"><style>body{margin:0;background:white;color:#172b4d}#math{display:inline-block;box-sizing:border-box;min-width:580px;max-width:1600px;line-height:1.2}#math.display{padding:1.6px;font-size:4px;text-align:center}#math.inline{padding:0.8px;font-size:3.2px;text-align:left}.katex-display{margin:0}</style><div id="math"></div>');
+    // Native card image width preserves the readable formula size. Crop the
+    // white canvas to its content and align both formula modes to the left.
+    await page.setContent('<!doctype html><meta charset="utf-8"><style>body{margin:0;background:white;color:#172b4d}#math{display:inline-block;box-sizing:border-box;max-width:1600px;line-height:1.2}#math.display{padding:2px;font-size:20px;text-align:left}#math.inline{padding:2px;font-size:16px;text-align:left}#math .katex-display{margin:0;text-align:left}</style><div id="math"></div>');
     await page.addStyleTag({ content: css });
     await page.addScriptTag({ path: path.join(katexRoot, 'dist/katex.min.js') });
     const results = [];

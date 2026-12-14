@@ -118,10 +118,10 @@ func packFinalReplyUnits(units []string, title, subtitle string, elements []map[
 }
 
 func finalReplyChunkFits(chunk finalReplyChunk) bool {
-	// Reserve both the literal fallback and an image reference. Actual delivery
+	// Reserve both the literal fallback and native image and Markdown component overhead. Actual delivery
 	// uses one of them; neither rendering nor upload failure can overflow a card.
 	chunk.renderedBody = replaceFinalMath(chunk.renderedBody, chunk.math, func(f finalMathFormula) string {
-		return finalMathFallback(f) + strings.Repeat("x", 256)
+		return finalMathFallback(f) + strings.Repeat("x", 768)
 	})
 	op := Operation{
 		Kind:            OperationSendCard,

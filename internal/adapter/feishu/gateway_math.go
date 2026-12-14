@@ -1,14 +1,36 @@
 package feishu
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"image/png"
 	"log"
+	"math"
+	"sort"
+	"strings"
 	"time"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
 
 	"github.com/kxn/codex-remote-feishu/internal/mathimage"
 )
 
 const finalMathCacheLimit = 256
+
+type finalMathAsset struct {
+	Key           string
+	Width, Height int
+}
+
+func finalMathImageAsset(key string, width, height int) finalMathAsset {
+	w, h := float64(width)/2, float64(height)/2
+	scale := math.Min(1, math.Min(580/w, 999/h))
+	return finalMathAsset{Key: key, Width: max(1, min(580, int(math.Ceil(w*scale)))), Height: max(1, min(999, int(math.Ceil(h*scale))))}
+}
 
 type finalMathCacheKey struct {
 	Source  string
@@ -17,8 +39,8 @@ type finalMathCacheKey struct {
 
 // prepareFinalMath batches across overflow cards and keeps all I/O in delivery,
 // outside projector/application locks. A failed formula never blocks its reply.
-func (g *LiveGateway) prepareFinalMath(ctx context.Context, operations []Operation) map[finalMathCacheKey]string {
-	keys := make(map[finalMathCacheKey]string)
+func (g *LiveGateway) prepareFinalMath(ctx context.Context, operations []Operation) map[finalMathCacheKey]finalMathAsset {
+	keys := make(map[finalMathCacheKey]finalMathAsset)
 	var pending []mathimage.Formula
 	seen := make(map[finalMathCacheKey]bool)
 	for _, op := range operations {
@@ -34,7 +56,7 @@ func (g *LiveGateway) prepareFinalMath(ctx context.Context, operations []Operati
 			g.mathMu.Lock()
 			cached := g.mathCache[key]
 			g.mathMu.Unlock()
-			if cached != "" {
+			if cached.Key != "" {
 				keys[key] = cached
 				continue
 			}
@@ -54,16 +76,22 @@ func (g *LiveGateway) prepareFinalMath(ctx context.Context, operations []Operati
 			log.Printf("feishu math fallback: gateway=%s category=render", g.config.GatewayID)
 			continue
 		}
+		config, err := png.DecodeConfig(bytes.NewReader(results[i].PNG))
+		if err != nil || config.Width <= 0 || config.Height <= 0 {
+			log.Printf("feishu math fallback: gateway=%s category=dimensions", g.config.GatewayID)
+			continue
+		}
 		imageKey, err := g.uploadImageBytesFn(workCtx, results[i].PNG)
 		if err != nil || !validFinalMathImageKey(imageKey) {
 			log.Printf("feishu math fallback: gateway=%s category=upload", g.config.GatewayID)
 			continue
 		}
 		key := finalMathCacheKey{formula.Source, formula.Display}
-		keys[key] = imageKey
+		asset := finalMathImageAsset(imageKey, config.Width, config.Height)
+		keys[key] = asset
 		g.mathMu.Lock()
 		if g.mathCache == nil {
-			g.mathCache = make(map[finalMathCacheKey]string)
+			g.mathCache = make(map[finalMathCacheKey]finalMathAsset)
 		}
 		if _, exists := g.mathCache[key]; !exists {
 			if len(g.mathCacheOrder) >= finalMathCacheLimit {
@@ -72,7 +100,7 @@ func (g *LiveGateway) prepareFinalMath(ctx context.Context, operations []Operati
 			}
 			g.mathCacheOrder = append(g.mathCacheOrder, key)
 		}
-		g.mathCache[key] = imageKey
+		g.mathCache[key] = asset
 		g.mathMu.Unlock()
 	}
 	return keys
@@ -90,29 +118,117 @@ func validFinalMathImageKey(key string) bool {
 	return true
 }
 
-func resolveFinalMathDocument(doc *cardDocument, formulas []finalMathFormula, keys map[finalMathCacheKey]string) *cardDocument {
+// Native images can only split plain text directly in top-level paragraphs.
+// Every resulting text fragment must remain a paragraph when parsed on its own:
+// moving punctuation to a component boundary must not create a list or heading.
+func nativeMathPositions(source string, formulas []finalMathFormula) map[int]bool {
+	parser := goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser()
+	doc := parser.Parse(text.NewReader([]byte(source)))
+	safe := make(map[int]bool)
+	type candidate struct{ start, end int }
+	for node := doc.FirstChild(); node != nil; node = node.NextSibling() {
+		paragraph, ok := node.(*ast.Paragraph)
+		if !ok || paragraph.Lines().Len() == 0 {
+			continue
+		}
+		lines := paragraph.Lines()
+		paragraphStart, paragraphEnd := lines.At(0).Start, lines.At(lines.Len()-1).Stop
+		var candidates []candidate
+		for _, formula := range formulas {
+			for offset := paragraphStart; offset < paragraphEnd; {
+				relative := strings.Index(source[offset:paragraphEnd], formula.Token)
+				if relative < 0 {
+					break
+				}
+				start := offset + relative
+				for child := paragraph.FirstChild(); child != nil; child = child.NextSibling() {
+					leaf, ok := child.(*ast.Text)
+					if ok && start >= leaf.Segment.Start && start < leaf.Segment.Stop {
+						candidates = append(candidates, candidate{start, start + len(formula.Token)})
+						break
+					}
+				}
+				offset = start + len(formula.Token)
+			}
+		}
+		if len(candidates) == 0 {
+			continue
+		}
+		sort.Slice(candidates, func(i, j int) bool { return candidates[i].start < candidates[j].start })
+		offset, end := paragraphStart, paragraphEnd
+		valid := true
+		// Include the suffix after the final candidate in the same validation loop.
+		fragments := append(append([]candidate(nil), candidates...), candidate{end, end})
+		for _, part := range fragments {
+			fragment := strings.Trim(source[offset:part.start], "\r\n")
+			if strings.TrimSpace(fragment) != "" {
+				parsed := parser.Parse(text.NewReader([]byte(fragment)))
+				first := parsed.FirstChild()
+				if first == nil || first.Kind() != ast.KindParagraph || first.NextSibling() != nil {
+					valid = false
+					break
+				}
+			}
+			offset = part.end
+		}
+		if valid {
+			for _, part := range candidates {
+				safe[part.start] = true
+			}
+		}
+	}
+	return safe
+}
+
+func resolveFinalMathDocument(doc *cardDocument, formulas []finalMathFormula, keys map[finalMathCacheKey]finalMathAsset) *cardDocument {
 	if doc == nil || len(formulas) == 0 {
 		return doc
 	}
 	copyDoc := *doc
-	copyDoc.Components = append([]cardComponent(nil), doc.Components...)
-	for i, component := range copyDoc.Components {
+	copyDoc.Components = nil
+	for _, component := range doc.Components {
 		md, ok := component.(cardMarkdownComponent)
 		if !ok {
+			copyDoc.Components = append(copyDoc.Components, component)
 			continue
 		}
-		md.Content = replaceFinalMath(md.Content, formulas, func(f finalMathFormula) string {
-			key := keys[finalMathCacheKey{f.Source, f.Display}]
-			if key == "" {
-				return finalMathFallback(f)
+		safe := nativeMathPositions(md.Content, formulas)
+		source := md.Content
+		var pending strings.Builder
+		flush := func() {
+			content := strings.Trim(pending.String(), "\r\n")
+			if strings.TrimSpace(content) != "" {
+				copyDoc.Components = append(copyDoc.Components, cardMarkdownComponent{Content: content})
 			}
-			image := "![Equation](" + key + ")"
-			if f.Display {
-				return "\n\n" + image + "\n\n"
+			pending.Reset()
+		}
+		for offset := 0; offset < len(source); {
+			position, found := len(source), -1
+			for i, f := range formulas {
+				if pos := strings.Index(source[offset:], f.Token); pos >= 0 && offset+pos < position {
+					position, found = offset+pos, i
+				}
 			}
-			return image
-		})
-		copyDoc.Components[i] = md
+			if found < 0 {
+				pending.WriteString(source[offset:])
+				break
+			}
+			pending.WriteString(source[offset:position])
+			f := formulas[found]
+			asset := keys[finalMathCacheKey{f.Source, f.Display}]
+			if asset.Key == "" || !safe[position] {
+				pending.WriteString(finalMathFallback(f))
+			} else {
+				flush()
+				copyDoc.Components = append(copyDoc.Components, newRawCardComponent(map[string]any{
+					"tag": "img", "img_key": asset.Key, "size": fmt.Sprintf("%dpx %dpx", asset.Width, asset.Height),
+					"scale_type": "crop_center", "alt": map[string]any{"tag": "plain_text", "content": "Equation"},
+					"preview": true, "margin": "0px",
+				}))
+			}
+			offset = position + len(f.Token)
+		}
+		flush()
 	}
 	return &copyDoc
 }

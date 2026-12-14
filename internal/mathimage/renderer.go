@@ -95,6 +95,13 @@ func (r *Renderer) Render(ctx context.Context, formulas []Formula) []Result {
 	if dir == "" {
 		dir = runtimeDir()
 	}
+	// A newer card layout must not consume an older padded renderer while an
+	// install/upgrade is still provisioning its replacement. Keep text fallback
+	// available until the local helper matches the binary's embedded assets.
+	marker, err := os.ReadFile(filepath.Join(dir, "runtime-version"))
+	if err != nil || string(marker) != runtimeFingerprint() {
+		return fail(errors.New("math runtime version unavailable or outdated; provision the matching runtime"))
+	}
 	node := filepath.Join(dir, "node")
 	if runtime.GOOS == "windows" {
 		node += ".exe"

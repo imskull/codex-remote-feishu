@@ -6,3 +6,6 @@
 # Force LF for Go sources: gofmt requires LF and rejects CRLF worktrees
 # (safe-push go-format check fails on Windows autocrlf checkouts otherwise).
 *.go text eol=lf
+
+# Embedded and packaged math runtimes must share byte-identical fingerprints.
+internal/mathimage/assets/* text eol=lf

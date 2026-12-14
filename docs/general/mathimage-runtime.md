@@ -2,7 +2,7 @@
 
 > Type: `general`
 > Updated: `2026-12-14`
-> Summary: Render formula content and image height at one-fifth scale while retaining the Lark card-width canvas.
+> Summary: Render readable, tightly cropped formula images for left-aligned native card image components.
 
 After a successful install, packaged-install or local-upgrade, the launcher
 automatically provisions the optional formula runtime using the host's Node.js
@@ -36,19 +36,19 @@ The renderer rejects unsupported commands, unsafe trusted commands, excessive
 expansion and images larger than 3200 by 2400 physical pixels. A 15 second batch
 deadline closes Chromium; forced cancellation kills the process tree.
 
-Lark renders markdown images as full-width blocks, including images originating
-from inline formulas. Inline-source formula images occupy a separate line in
-the card: native inline images are unavailable, and Lark strips raw HTML image
-tags. Every PNG therefore has a white canvas at least 580 CSS
-pixels (1160 physical pixels at 2x), preventing a tiny expression from scaling
-up to fill the card. Formula content and canvas height use one-fifth of the
-previous scale: display math uses 4px text, 1.6px padding and centering; inline
-math uses 3.2px text, 0.8px padding and left alignment. The minimum canvas width
-stays unchanged so Lark does not enlarge the reduced formula again. PNG pixel
-rounding can slightly affect the height ratio. Width is bounded at 1600 CSS
-pixels. The runtime marker is a SHA256
+Formula PNGs use a tightly cropped white canvas with 2 CSS pixels of padding.
+Display math uses 20px text and inline math uses 16px text; both align left.
+There is no minimum canvas width. Left-aligned native card image components use
+the PNG's intrinsic dimensions divided by two, bounded proportionally at
+580 by 999 CSS pixels, without magnifying short expressions to fill the card.
+Math embedded in Markdown structures that cannot safely be split into blocks
+keeps its readable LaTeX fallback. Renderer width is bounded at 1600 CSS pixels.
+The runtime marker is a SHA256
 fingerprint of the dependency lock and rendering helper, so renderer fixes
 invalidate existing runtime caches and install/upgrade reprovisions them.
+Message delivery rejects a mismatched runtime fingerprint and retains text
+fallback until provisioning completes, so an older padded renderer cannot feed
+the new intrinsic-width card layout.
 
 Run real PNG and cancellation checks after provisioning:
 `CODEX_MATHIMAGE_SMOKE=1 go test ./internal/mathimage -v` (set the environment

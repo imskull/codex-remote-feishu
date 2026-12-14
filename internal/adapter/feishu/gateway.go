@@ -65,7 +65,7 @@ type LiveGateway struct {
 	messages       map[string]string
 	botOpenID      string
 	mathMu         sync.Mutex
-	mathCache      map[finalMathCacheKey]string
+	mathCache      map[finalMathCacheKey]finalMathAsset
 	mathCacheOrder []finalMathCacheKey
 	renderMathFn   func(context.Context, []mathimage.Formula) []mathimage.Result
 }

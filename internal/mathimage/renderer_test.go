@@ -5,6 +5,7 @@ import (
 	"context"
 	"image/png"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,26 @@ func TestLimitsAndMissingRuntime(t *testing.T) {
 	}
 	if got := r.Render(context.Background(), make([]Formula, MaxFormulas+1)); len(got) != MaxFormulas+1 || got[0].Err == nil {
 		t.Fatal("batch limit not enforced")
+	}
+}
+
+func TestRenderRejectsOlderRuntimeBeforeLaunching(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "runtime-version")
+	if err := os.WriteFile(marker, []byte("older-padded-renderer"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	renderer := &Renderer{RuntimeDir: dir}
+	results := renderer.Render(t.Context(), []Formula{{Source: "x"}})
+	if results[0].Err == nil || !strings.Contains(results[0].Err.Error(), "outdated") {
+		t.Fatalf("older renderer was not rejected: %+v", results[0])
+	}
+	if err := os.WriteFile(marker, []byte(runtimeFingerprint()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	results = renderer.Render(t.Context(), []Formula{{Source: "x"}})
+	if results[0].Err == nil || strings.Contains(results[0].Err.Error(), "outdated") {
+		t.Fatalf("matching renderer did not proceed to availability checks: %+v", results[0])
 	}
 }
 
@@ -44,8 +65,8 @@ func TestRuntimePNGSmoke(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if config.Width < 1160 {
-			t.Errorf("formula %d canvas width %d must be at least 1160 physical pixels", i, config.Width)
+		if config.Width <= 0 || config.Width > 3200 || config.Height <= 0 || config.Height > 2400 {
+			t.Errorf("formula %d canvas dimensions %dx%d exceed renderer bounds", i, config.Width, config.Height)
 		}
 		t.Logf("formula %d PNG %dx%d (%d bytes)", i, config.Width, config.Height, len(got[i].PNG))
 	}

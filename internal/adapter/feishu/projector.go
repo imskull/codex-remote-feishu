@@ -54,7 +54,7 @@ type Operation struct {
 	card                 *cardDocument
 	finalSourceBody      string
 	finalMath            []finalMathFormula
-	finalMathImages      map[finalMathCacheKey]string
+	finalMathImages      map[finalMathCacheKey]finalMathAsset
 }
 
 func (operation Operation) FinalSourceBody() string {

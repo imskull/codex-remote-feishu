@@ -53,6 +53,8 @@ type Operation struct {
 	cardEnvelope         cardEnvelopeVersion
 	card                 *cardDocument
 	finalSourceBody      string
+	finalMath            []finalMathFormula
+	finalMathImages      map[finalMathCacheKey]string
 }
 
 func (operation Operation) FinalSourceBody() string {
@@ -420,6 +422,7 @@ func projectFinalReplyCards(gatewayID, surfaceSessionID, chatID, sourceMessageID
 			CardBody:         chunk.renderedBody,
 			CardThemeKey:     cardThemeFinal,
 			CardElements:     chunk.elements,
+			finalMath:        chunk.math,
 			cardEnvelope:     cardEnvelopeV2,
 			card:             finalReplyCardDocument(chunk.title, chunk.subtitle, chunk.renderedBody, cardThemeFinal, chunk.elements),
 		}

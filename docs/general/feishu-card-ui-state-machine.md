@@ -1,8 +1,8 @@
 # Feishu 卡片 UI 状态机
 
 > Type: `general`
-> Updated: `2026-12-13`
-> Summary: Codex 模型菜单内置 GPT-6.3 Astra 快捷选项，保留动态目录、provider 隔离与现有卡片生命周期边界。
+> Updated: `2026-12-14`
+> Summary: Final reply LaTeX 图片渲染遵循既有 append、overflow 与同卡补强边界；保留 callback owner 和 freshness 语义。
 
 ## 1. 文档定位
 
@@ -680,6 +680,7 @@ MCP request 卡片当前新增的可视语义：
   - 成功/失败结果会优先 patch 回同一张 history owner card；文本触发 `/history` 时会先直接 append 一张 patchable history card，再在结果回来后 `message.patch`
   - inline `/history` loading replace 仍然通过清空 loading view 的 `MessageID` 来强制走 `ReplaceCurrentCard`，同时把来源消息 id 记回 owner-card flow，供异步结果继续 patch 同一张卡
 - final reply 当前继续保持 append-only，不会去 replace 现有卡；但一旦 final reply card 发送成功，daemon 会把这张卡的 `message_id` 连同 `instance/thread/turn/item` 与 `daemon_lifecycle_id` 一起记录成 recent final-card anchor：
+  - final body 的 inline/block LaTeX 在正文规范化与 split 前成为不可分割 source segment；gateway 在发送或既有 second-chance patch 时本地渲染 PNG、上传并嵌入卡片，失败公式保留可读源码。此处理不新增 callback 或后台补丁 owner，不改变 append/replace、old-card/freshness、reply lane 或 review footer 行为；原始公式继续保留在 preview anchor 中。具体语法与预算见 `feishu-card-content-context-guidelines.md` §7.4。
   - projector 当前会先尝试把完整 final body 投影成单张主卡；若单张卡超限，则会在应用层按正文结构拆成“主 final card + overflow reply cards”，避免把超限处理继续主要交给 gateway `trimCardPayloadToFit(...)`
   - 主 final card 继续沿用原标题（如 `✅ 最后答复` 或带源消息预览的标题），并保留文件摘要 / turn footer / recent final-card anchor
   - overflow cards 当前统一标题为 `✅ 最后答复（续）`，只承载正文 continuation，不再追加文件摘要或 footer

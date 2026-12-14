@@ -1,0 +1,54 @@
+name: Math image runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to package; defaults to the selected workflow ref
+        required: false
+        default: ""
+        type: string
+      release_tag:
+        description: Existing release tag to receive sidecars; empty uploads workflow artifacts only
+        required: false
+        default: ""
+        type: string
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      release_tag:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, macos-15-intel, macos-latest, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.22.0
+      - name: Provision and package native offline runtime
+        run: node scripts/mathimage/package-runtime.cjs dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: mathimage-${{ matrix.runner }}
+          path: dist/codex-remote-mathimage-v1_*.tar.gz
+      - name: Attach runtime to release
+        if: inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: gh release upload "${RELEASE_TAG}" dist/codex-remote-mathimage-v1_*.tar.gz --clobber

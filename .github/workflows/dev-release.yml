@@ -244,3 +244,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release/verify-release-assets.sh dev-latest dist
+
+  publish-mathimage-runtime:
+    needs:
+      - build-dev-assets
+      - publish
+    uses: ./.github/workflows/mathimage-runtime.yml
+    with:
+      ref: ${{ needs.build-dev-assets.outputs.commit }}
+      release_tag: dev-latest

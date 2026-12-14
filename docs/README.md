@@ -1,8 +1,8 @@
 # Documentation Index
 
 > Type: `general`
-> Updated: `2026-08-11`
-> Summary: 收紧 docs lifecycle 规则：排除 `docs/superpowers/**`，强制 obsoleted `Superseded By`，并同步 unified binary 文档归档。
+> Updated: `2026-12-14`
+> Summary: 索引本地 LaTeX 图片运行时说明，保留 docs 元信息、生命周期目录及链接同步规范。
 
 ## 1. 适用范围
 
@@ -137,6 +137,7 @@
 - [feishu-api-timeout-discipline.md](./general/feishu-api-timeout-discipline.md)
 - [feishu-business-card-interaction-principles.md](./general/feishu-business-card-interaction-principles.md)
 - [feishu-card-api-constraints.md](./general/feishu-card-api-constraints.md)
+- [mathimage-runtime.md](./general/mathimage-runtime.md)
 - [feishu-card-interaction-model.md](./general/feishu-card-interaction-model.md)
 - [feishu-menu-card-usage-guidelines.md](./general/feishu-menu-card-usage-guidelines.md)
 - [feishu-card-content-context-guidelines.md](./general/feishu-card-content-context-guidelines.md)

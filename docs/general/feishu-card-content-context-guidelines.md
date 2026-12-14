@@ -1,8 +1,8 @@
 # Feishu Card Content Context Guidelines
 
 > Type: `general`
-> Updated: `2026-04-21`
-> Summary: 补充“需求描述 -> 分层落点 -> Markdown 处理”的决策规范，明确这类代码应把格式职责放在 adapter 最后一跳渲染。
+> Updated: `2026-12-14`
+> Summary: 明确 final reply 的 LaTeX 图片渲染合同及 adapter 最后一跳格式职责。
 
 ## 1. 文档定位
 
@@ -248,7 +248,15 @@ final reply 当前有专门的 markdown normalize 与 preview rewrite 链路。
 
 除此之外，system card 默认不要新增“接受 markdown 字符串输入”的通用入口。
 
-### 7.4 Markdown 混杂时的默认处理
+### 7.4 Final reply LaTeX images
+
+Final assistant replies recognize `$...$`, `\(...\)`, `$$...$$`, and `\[...\]` before Markdown normalization and card splitting. Code spans, fenced code, Markdown links, escaped delimiters, and ordinary currency remain literal. Formulas travel as adapter-owned source segments; eligible formulas stay indivisible and the preview anchor retains its original source. A formula whose JSON-escaped fallback cannot fit a card stays splittable literal text, preserving the remaining reply.
+
+The delivery gateway renders formulas with a provisioned local KaTeX/Chromium runtime, uploads PNGs with the existing image API, and substitutes image references after link normalization. Inline-source formulas use compact images on a separate line because Lark displays Markdown images as blocks; display formulas are centered. A white card-width canvas preserves contrast and prevents small expressions from being enlarged to fill the card. Runtime provisioning belongs to installation, never message delivery. Setup and packaging are documented in [mathimage-runtime.md](./mathimage-runtime.md).
+
+The limits are 64 formulas per reply, 8 KiB per formula, and a 15-second rendering/upload budget. Unsupported syntax, missing runtime, render timeout, and image-upload failure preserve the affected formula as readable LaTeX. Successful uploads use a bounded gateway-local memory cache. Card budgeting reserves both image-reference and literal-fallback capacity. System/progress cards and historical messages do not acquire a Markdown/math interpretation contract.
+
+### 7.5 Markdown 混杂时的默认处理
 
 如果当前输入里混有：
 

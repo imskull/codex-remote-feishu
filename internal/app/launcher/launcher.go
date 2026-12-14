@@ -153,16 +153,16 @@ func withDefaults(opts Options) Options {
 		opts.Runners.RunDaemon = daemon.RunMainWithArgs
 	}
 	if opts.Runners.RunInstall == nil {
-		opts.Runners.RunInstall = install.RunMain
+		opts.Runners.RunInstall = withMathRuntime(install.RunMain)
 	}
 	if opts.Runners.RunPackagedInstall == nil {
-		opts.Runners.RunPackagedInstall = install.RunPackagedInstall
+		opts.Runners.RunPackagedInstall = withMathRuntime(install.RunPackagedInstall)
 	}
 	if opts.Runners.RunPackagedInstallProbe == nil {
 		opts.Runners.RunPackagedInstallProbe = install.RunPackagedInstallProbe
 	}
 	if opts.Runners.RunLocalUpgrade == nil {
-		opts.Runners.RunLocalUpgrade = install.RunLocalUpgrade
+		opts.Runners.RunLocalUpgrade = withMathRuntime(install.RunLocalUpgrade)
 	}
 	if opts.Runners.RunService == nil {
 		opts.Runners.RunService = install.RunService

@@ -74,6 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       source_ref: ${{ steps.source_ref.outputs.ref }}
+      source_commit: ${{ steps.source_commit.outputs.sha }}
       track: ${{ steps.version.outputs.track }}
       version: ${{ steps.version.outputs.version }}
       latest_tag: ${{ steps.version.outputs.latest_tag }}
@@ -101,6 +102,10 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ steps.source_ref.outputs.ref }}
+
+      - name: Resolve immutable source commit
+        id: source_commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
       - name: Resolve Go version spec
         id: go_version
@@ -397,3 +402,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release/verify-release-assets.sh "${{ needs.build-release-assets.outputs.version }}" dist
+
+  publish-mathimage-runtime:
+    needs:
+      - build-release-assets
+      - publish-release-assets
+    if: ${{ needs.build-release-assets.outputs.upload_assets == 'true' }}
+    uses: ./.github/workflows/mathimage-runtime.yml
+    with:
+      ref: ${{ needs.build-release-assets.outputs.source_commit }}
+      release_tag: ${{ needs.build-release-assets.outputs.version }}

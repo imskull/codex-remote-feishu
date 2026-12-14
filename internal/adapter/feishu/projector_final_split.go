@@ -13,11 +13,27 @@ type finalReplyChunk struct {
 	sourceBody   string
 	renderedBody string
 	elements     []map[string]any
+	math         []finalMathFormula
 }
 
 func splitFinalReplyBodies(rawBody, primaryTitle, primarySubtitle string, primaryElements []map[string]any) []finalReplyChunk {
+	rawBody, formulas := protectFinalMath(rawBody)
+	// A source within the byte limit can still exceed the transport limit after
+	// two JSON-escaping layers. Such literals must remain splittable, rather
+	// than becoming an indivisible marker that prevents delivery of the tail.
+	protected := formulas[:0]
+	for _, formula := range formulas {
+		primary := newFinalReplyChunk(primaryTitle, primarySubtitle, formula.Token, primaryElements, formula)
+		continuation := newFinalReplyChunk("✅ 最后答复（续）", "", formula.Token, nil, formula)
+		if !finalReplyChunkFits(primary) || !finalReplyChunkFits(continuation) {
+			rawBody = strings.ReplaceAll(rawBody, formula.Token, formula.Raw)
+			continue
+		}
+		protected = append(protected, formula)
+	}
+	formulas = protected
 	rawBody = normalizeFinalCardSource(rawBody)
-	primary := newFinalReplyChunk(primaryTitle, primarySubtitle, rawBody, primaryElements)
+	primary := newFinalReplyChunk(primaryTitle, primarySubtitle, rawBody, primaryElements, formulas...)
 	if finalReplyChunkFits(primary) {
 		return []finalReplyChunk{primary}
 	}
@@ -33,11 +49,11 @@ func splitFinalReplyBodies(rawBody, primaryTitle, primarySubtitle string, primar
 			subtitle = ""
 			elements = nil
 		}
-		sourceBody, rest := consumeFinalReplyChunk(remaining, title, subtitle, elements)
+		sourceBody, rest := consumeFinalReplyChunk(remaining, title, subtitle, elements, formulas...)
 		if sourceBody == "" {
 			break
 		}
-		chunks = append(chunks, newFinalReplyChunk(title, subtitle, sourceBody, elements))
+		chunks = append(chunks, newFinalReplyChunk(title, subtitle, sourceBody, elements, formulas...))
 		remaining = rest
 		first = false
 	}
@@ -47,26 +63,33 @@ func splitFinalReplyBodies(rawBody, primaryTitle, primarySubtitle string, primar
 	return chunks
 }
 
-func newFinalReplyChunk(title, subtitle, rawBody string, elements []map[string]any) finalReplyChunk {
+func newFinalReplyChunk(title, subtitle, rawBody string, elements []map[string]any, formulas ...finalMathFormula) finalReplyChunk {
+	var present []finalMathFormula
+	for _, formula := range formulas {
+		if strings.Contains(rawBody, formula.Token) {
+			present = append(present, formula)
+		}
+	}
 	return finalReplyChunk{
 		title:        strings.TrimSpace(title),
 		subtitle:     strings.TrimSpace(subtitle),
-		sourceBody:   rawBody,
+		sourceBody:   replaceFinalMath(rawBody, present, func(f finalMathFormula) string { return f.Raw }),
 		renderedBody: renderFinalCardMarkdown(rawBody),
 		elements:     elements,
+		math:         present,
 	}
 }
 
-func consumeFinalReplyChunk(units []string, title, subtitle string, elements []map[string]any) (string, []string) {
+func consumeFinalReplyChunk(units []string, title, subtitle string, elements []map[string]any, formulas ...finalMathFormula) (string, []string) {
 	queue := append([]string(nil), units...)
 	for len(queue) > 0 {
-		chunk, rest, ok := packFinalReplyUnits(queue, title, subtitle, elements)
+		chunk, rest, ok := packFinalReplyUnits(queue, title, subtitle, elements, formulas...)
 		if ok {
 			return chunk, rest
 		}
-		exploded := explodeFinalReplyUnit(queue[0])
+		exploded := explodeFinalReplyUnit(queue[0], formulas...)
 		if len(exploded) == 1 && exploded[0] == queue[0] {
-			prefix, suffix := splitFinalReplyUnitRunes(queue[0])
+			prefix, suffix := splitFinalReplyUnitRunes(queue[0], formulas...)
 			if prefix == "" {
 				return "", nil
 			}
@@ -78,11 +101,11 @@ func consumeFinalReplyChunk(units []string, title, subtitle string, elements []m
 	return "", nil
 }
 
-func packFinalReplyUnits(units []string, title, subtitle string, elements []map[string]any) (string, []string, bool) {
+func packFinalReplyUnits(units []string, title, subtitle string, elements []map[string]any, formulas ...finalMathFormula) (string, []string, bool) {
 	var body strings.Builder
 	for i, unit := range units {
 		candidate := body.String() + unit
-		if finalReplyChunkFits(newFinalReplyChunk(title, subtitle, candidate, elements)) {
+		if finalReplyChunkFits(newFinalReplyChunk(title, subtitle, candidate, elements, formulas...)) {
 			body.WriteString(unit)
 			continue
 		}
@@ -95,6 +118,11 @@ func packFinalReplyUnits(units []string, title, subtitle string, elements []map[
 }
 
 func finalReplyChunkFits(chunk finalReplyChunk) bool {
+	// Reserve both the literal fallback and an image reference. Actual delivery
+	// uses one of them; neither rendering nor upload failure can overflow a card.
+	chunk.renderedBody = replaceFinalMath(chunk.renderedBody, chunk.math, func(f finalMathFormula) string {
+		return finalMathFallback(f) + strings.Repeat("x", 256)
+	})
 	op := Operation{
 		Kind:            OperationSendCard,
 		CardTitle:       chunk.title,
@@ -110,11 +138,11 @@ func finalReplyChunkFits(chunk finalReplyChunk) bool {
 	return feishuInteractiveMessageTransportFits(payload)
 }
 
-func explodeFinalReplyUnit(unit string) []string {
+func explodeFinalReplyUnit(unit string, formulas ...finalMathFormula) []string {
 	if unit == "" {
 		return []string{unit}
 	}
-	if parts := explodeFencedFinalReplyUnit(unit); len(parts) > 1 {
+	if parts := explodeFencedFinalReplyUnit(unit, formulas...); len(parts) > 1 {
 		return parts
 	}
 	if parts := splitPreservingDoubleNewlines(unit); len(parts) > 1 {
@@ -123,14 +151,14 @@ func explodeFinalReplyUnit(unit string) []string {
 	if parts := splitPreservingLines(unit); len(parts) > 1 {
 		return parts
 	}
-	prefix, suffix := splitFinalReplyUnitRunes(unit)
+	prefix, suffix := splitFinalReplyUnitRunes(unit, formulas...)
 	if prefix == "" || suffix == "" {
 		return []string{unit}
 	}
 	return []string{prefix, suffix}
 }
 
-func explodeFencedFinalReplyUnit(unit string) []string {
+func explodeFencedFinalReplyUnit(unit string, formulas ...finalMathFormula) []string {
 	segments := markdown.SplitFenceSegments(unit)
 	if len(segments) != 1 || !segments[0].Fenced || segments[0].Text != unit {
 		return nil
@@ -154,7 +182,7 @@ func explodeFencedFinalReplyUnit(unit string) []string {
 			open + strings.Join(inner[mid:], "") + closeLine,
 		}
 	}
-	prefix, suffix := splitFinalReplyUnitRunes(inner[0])
+	prefix, suffix := splitFinalReplyUnitRunes(inner[0], formulas...)
 	if prefix == "" || suffix == "" {
 		return nil
 	}
@@ -191,13 +219,18 @@ func splitPreservingLines(text string) []string {
 		return nil
 	}
 	parts := strings.SplitAfter(text, "\n")
+	// SplitAfter adds an empty trailing unit for a final newline. That is not
+	// a smaller first unit and would make overflow splitting repeat forever.
+	if parts[len(parts)-1] == "" {
+		parts = parts[:len(parts)-1]
+	}
 	if len(parts) <= 1 {
 		return nil
 	}
 	return parts
 }
 
-func splitFinalReplyUnitRunes(text string) (string, string) {
+func splitFinalReplyUnitRunes(text string, formulas ...finalMathFormula) (string, string) {
 	if utf8.RuneCountInString(text) < 2 {
 		return "", ""
 	}
@@ -212,6 +245,7 @@ func splitFinalReplyUnitRunes(text string) (string, string) {
 		index += size
 		count++
 	}
+	index = finalMathSafeSplit(text, index, formulas...)
 	if index <= 0 || index >= len(text) {
 		return "", ""
 	}

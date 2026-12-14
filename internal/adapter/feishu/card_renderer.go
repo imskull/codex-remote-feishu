@@ -107,6 +107,7 @@ func renderOperationCard(operation Operation, version cardEnvelopeVersion) map[s
 			operation.CardElements,
 		)
 	}
+	doc = resolveFinalMathDocument(doc, operation.finalMath, operation.finalMathImages)
 	doc = withAttentionCardDocument(doc, operation.AttentionText, operation.AttentionUserID)
 	if doc == nil {
 		return nil

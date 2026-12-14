@@ -155,11 +155,16 @@ func (g *LiveGateway) emitState(state GatewayState, err error) {
 }
 
 func (g *LiveGateway) Apply(ctx context.Context, operations []Operation) error {
-	for i := range operations {
-		operation := &operations[i]
+	// Validate routing before performing any uploads for this gateway.
+	for _, operation := range operations {
 		if operation.GatewayID != "" && gatewaypkg.NormalizeGatewayID(operation.GatewayID) != g.config.GatewayID {
 			return fmt.Errorf("gateway apply mismatch: operation gateway=%s gateway=%s", operation.GatewayID, g.config.GatewayID)
 		}
+	}
+	mathImages := g.prepareFinalMath(ctx, operations)
+	for i := range operations {
+		operation := &operations[i]
+		operation.finalMathImages = mathImages
 		if err := g.applyOne(ctx, operation); err != nil {
 			return err
 		}

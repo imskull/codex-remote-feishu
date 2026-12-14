@@ -10,6 +10,7 @@ import (
 
 	gatewaypkg "github.com/kxn/codex-remote-feishu/internal/adapter/feishu/gateway"
 	"github.com/kxn/codex-remote-feishu/internal/core/control"
+	"github.com/kxn/codex-remote-feishu/internal/mathimage"
 )
 
 type ActionHandler func(context.Context, control.Action) *ActionResult
@@ -58,11 +59,15 @@ type LiveGateway struct {
 	createReactionFn   func(context.Context, string, string) (*larkim.CreateMessageReactionResp, error)
 	deleteReactionFn   func(context.Context, string, string) (*larkim.DeleteMessageReactionResp, error)
 
-	mu        sync.Mutex
-	stateHook func(GatewayState, error)
-	reactions map[string]string
-	messages  map[string]string
-	botOpenID string
+	mu             sync.Mutex
+	stateHook      func(GatewayState, error)
+	reactions      map[string]string
+	messages       map[string]string
+	botOpenID      string
+	mathMu         sync.Mutex
+	mathCache      map[finalMathCacheKey]string
+	mathCacheOrder []finalMathCacheKey
+	renderMathFn   func(context.Context, []mathimage.Formula) []mathimage.Result
 }
 
 type gatewayMessage struct {
@@ -112,6 +117,7 @@ func NewLiveGateway(config LiveGatewayConfig) *LiveGateway {
 		botOpenID: strings.TrimSpace(config.BotOpenID),
 	}
 	gateway.downloadImageFn = gateway.downloadImage
+	gateway.renderMathFn = mathimage.New().Render
 	gateway.downloadFileFn = gateway.downloadFile
 	gateway.uploadImagePathFn = gateway.uploadImagePath
 	gateway.uploadImageBytesFn = gateway.uploadImageBytes

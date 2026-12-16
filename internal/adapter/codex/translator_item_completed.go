@@ -18,6 +18,18 @@ func (t *Translator) observeItemCompleted(message map[string]any) Result {
 		lookupString(message, "params", "itemType"),
 	))
 	metadata := extractItemMetadata(itemKind, item)
+	if itemKind == "agent_message" {
+		if event, ok := t.asyncQuestionEvent(threadID, turnID, itemID, item); ok {
+			if t.seenAsyncQuestions[event.RequestID] {
+				return Result{}
+			}
+			if t.seenAsyncQuestions == nil {
+				t.seenAsyncQuestions = map[string]bool{}
+			}
+			t.seenAsyncQuestions[event.RequestID] = true
+			return Result{Events: []agentproto.Event{event}}
+		}
+	}
 	events := []agentproto.Event{}
 	if itemKind == "reasoning" {
 		events = append(events, t.reasoningSummaryFallbackEvents(threadID, turnID, itemID, item)...)

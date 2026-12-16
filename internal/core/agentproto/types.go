@@ -358,6 +358,7 @@ type PromptOverrides struct {
 }
 
 type Request struct {
+	ResponseMode       string         `json:"responseMode,omitempty"`
 	RequestID          string         `json:"requestId,omitempty"`
 	Response           map[string]any `json:"response,omitempty"`
 	BridgeKind         string         `json:"bridgeKind,omitempty"`
@@ -442,7 +443,10 @@ type ToolCallbackPrompt struct {
 	RawPayload map[string]any `json:"rawPayload,omitempty"`
 }
 
+const RequestResponseModeConversationInput = "conversation_input"
+
 type RequestPrompt struct {
+	ResponseMode   string                    `json:"responseMode,omitempty"`
 	Type           RequestType               `json:"type,omitempty"`
 	RawType        string                    `json:"rawType,omitempty"`
 	Title          string                    `json:"title,omitempty"`

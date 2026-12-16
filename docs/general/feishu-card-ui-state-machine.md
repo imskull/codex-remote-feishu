@@ -1,8 +1,8 @@
 # Feishu 卡片 UI 状态机
 
 > Type: `general`
-> Updated: `2026-12-14`
-> Summary: Final reply LaTeX 图片渲染遵循既有 append、overflow 与同卡补强边界；保留 callback owner 和 freshness 语义。
+> Updated: `2026-12-16`
+> Summary: Codex async questions 复用现有多题卡与 freshness 合同，支持选项、手填、迟到回答和失败重试。
 
 ## 1. 文档定位
 
@@ -349,6 +349,11 @@ Claude Goal 页面显式设置 `CatalogBackend=claude`，按钮与表单因此 s
 
 `request_user_input` 卡片当前额外的可视语义：
 
+- Codex 主会话 `agentMessage(delivery=async)` 的结构化 `questions` 也复用这张业务卡：`title` 为题目，字符串 `options` 为纵向选项按钮，缺省/空 options 为手填题；始终允许自由回答。普通 agent message、native side session 或缺少有效问题定义的 frame 保留原文本行为。
+- async 卡与 native 卡共用 `request_id + request_revision + daemon_lifecycle_id`、owner、单题推进与 inline waiting/refresh 合同，不新增 callback kind；`ResponseMode=conversation_input` 只决定后台回答通道。
+- async 卡提示 agent 可以继续工作；原 turn 完成后卡片仍可答。回答会 steer 当前匹配 turn，或经普通队列继续原 thread。仅 wrapper accepted 不 seal 为已消费，真正 RPC 成功才释放 gate；拒绝/发送失败保留已答值并显示 `重新提交`。
+- async 卡的 `取消` 只封存当前答题并推进下一张卡，不中断后续 turn；`/stop` 仍可清理未回答或提交中的 request。已有旧卡 freshness/revision 拒绝规则保持不变。
+
 - 卡片顶部会展示 `回答进度 x/y · 当前第 N 题`
 - answering 态当前只渲染**当前题**，不再把所有题一口气铺在同一张卡里
 - 当前题会先渲染固定题号标题 `问题 N/M`，再把题目标题/说明/选项/答案聚合到同一个 `plain_text` 正文块，避免动态文本重新回流到 markdown
@@ -363,14 +368,14 @@ Claude Goal 页面显式设置 `CatalogBackend=claude`，按钮与表单因此 s
 - 若 dispatch 失败或 wrapper 显式 reject，会清掉 pending-dispatch 标记、递增 `request_revision`、刷新一张新的可编辑 request 卡并附带失败 notice；当所有题其实都已完成但 request 又重新进入交互态时，卡片会额外显示一个恢复用 `重新提交` 按钮
 - 顶层 `tool/requestUserInput` 与 `item/tool/requestUserInput` 当前都复用这一套卡片、草稿暂存与自动推进状态机
 - 真正发起 request 提交后，pending request 不会立刻从 orchestrator 状态里删除；当前 runtime source of truth 已收口到 `RequestPromptRecord.LifecycleState`
-  - `submitting` 表示本地命令已发出、但还没收到 daemon/wrapper `accept/reject`；只有这段窗口仍保留 `PendingDispatchCommandID` 作为关联键
+  - native request 的 `submitting` 表示本地命令已发出、但还没收到 daemon/wrapper `accept/reject`；async request 则持续到实际输入 RPC 成功/失败，期间保留 `PendingDispatchCommandID` 作为关联键
   - `submitting` 阶段的 sealed `waiting_dispatch` 卡当前会明确显示“正在提交，等待本地后端接收”，不再直接跳成笼统的“等待继续”
-  - `command_ack.accepted` 后会推进到 `awaiting_backend_consume`：卡面仍保持 sealed `waiting_dispatch`，但 gate 已不再依赖 `PendingDispatchCommandID`
+  - native request 在 `command_ack.accepted` 后推进到 `awaiting_backend_consume`：卡面仍保持 sealed `waiting_dispatch`，但 gate 已不再依赖 `PendingDispatchCommandID`；async request 继续等待实际 RPC 结果
   - 若当前 request card 已拿到 `MessageID` owner anchor，daemon 会继续 patch 同一张 sealed card，把状态文案推进成“已提交，等待继续处理”；若 owner card 还没真正送达，则后续 redelivery/status 会带着新的 lifecycle 文案补投影
   - 成功路径仍由上游 `request_resolved` 事件最终清掉 pending request
   - 若 daemon dispatch 失败或 wrapper 显式 reject，会清掉 pending-dispatch 关联键、递增 `request_revision`、刷新一张新 request 卡并附带失败 notice
   - 在 `submitting` 与 `awaiting_backend_consume` 期间，同一 request 的重复点击都会收到“正在提交”或“已提交，等待处理”一类提示，不会重复下发命令
-  - `取消` 当前会先把卡片 seal 成“已放弃答题，并向当前 turn 发送停止请求”，再派发 `turn.interrupt`
+  - native request 的 `取消` 会先把卡片 seal 成“已放弃答题，并向当前 turn 发送停止请求”，再派发 `turn.interrupt`；async request 只取消答题
   - 同一 surface / turn 若连续出现多条可渲染 request，当前只会激活队头；后续 request 会按到达顺序进入 pending queue，直到前一条真正 `request_resolved`，或 owner terminal 路径把它显式 abort/expire 后，下一条才会 append 成新的 request 卡，不再出现多张可交互 request card 并列可点
   - 队头 request 的前台可见性当前显式区分 `pending_visibility` / `visible` / `delivery_degraded`；与此同时 `/status` snapshot gate 也会同时携带 `PendingRequestLifecycle + PendingRequestVisibility`：`submitting` 会投影成“正在提交”，`awaiting_backend_consume` 会投影成“已提交，等待继续”，并在必要时继续补上“卡片仍在显示到前台 / 最近一次送达失败”的交付语义，不再误导成“还在等用户回答”
   - 已进入 `visible` 的 request 若已经拿到 `MessageID` owner anchor，后续 waiting-dispatch / refresh 会继续 patch 同一张 request card；若进入 `delivery_degraded`，当前 anchor 会失效，后续 `/status` 或前台交互会改走 resend/reply 恢复，而不是继续 patch 一张实际上没送达的旧卡

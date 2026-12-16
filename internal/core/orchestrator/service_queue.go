@@ -206,12 +206,19 @@ func (s *Service) freezeCodexConnectionContractForPrompt(surface *state.SurfaceC
 }
 
 func (s *Service) enqueuePreparedQueueItem(surface *state.SurfaceConsoleRecord, item *state.QueueItemRecord, front bool) []eventcontract.Event {
+	return s.enqueuePreparedQueueItemForRequest(surface, item, front, nil)
+}
+
+func (s *Service) enqueuePreparedQueueItemForRequest(surface *state.SurfaceConsoleRecord, item *state.QueueItemRecord, front bool, request *state.RequestPromptRecord) []eventcontract.Event {
 	if item == nil || surface == nil {
 		return nil
 	}
 	s.nextQueueItemID++
 	itemID := fmt.Sprintf("queue-%d", s.nextQueueItemID)
 	item.ID = itemID
+	if request != nil {
+		request.LocalMeta["conversationQueueID"] = itemID
+	}
 	if item.SourceKind == "" {
 		item.SourceKind = state.QueueItemSourceUser
 	}
@@ -431,6 +438,7 @@ func (s *Service) promptSendCommandAndGuardEventsFromQueueItem(surface *state.Su
 		},
 		CodexResume: CodexResumePolicyForThread(item.CodexConnectionContract, item.CodexThreadPolicy, codexResumeTargetThread(inst, dispatchPlan)),
 	}
+	s.bindConversationInputQueueCommand(surface, item, command)
 	guardEvents := []eventcontract.Event{}
 	if guard.DroppedModel {
 		guardEvents = append(guardEvents, modelOverrideGuardNoticeEvent(surface, guard))

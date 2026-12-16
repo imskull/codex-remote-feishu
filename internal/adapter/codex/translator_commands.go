@@ -16,6 +16,9 @@ func (t *Translator) TranslateCommand(command agentproto.Command) ([][]byte, err
 	}
 	switch command.Kind {
 	case agentproto.CommandPromptSend:
+		if command.Request.ResponseMode == agentproto.RequestResponseModeConversationInput {
+			return t.translateConversationResponse(command)
+		}
 		return t.translatePromptSend(command)
 	case agentproto.CommandReviewStart:
 		return t.translateReviewStart(command)
@@ -430,6 +433,9 @@ func (t *Translator) translatePromptSendResumeOrDirect(command agentproto.Comman
 }
 
 func (t *Translator) translateRequestRespond(command agentproto.Command) ([][]byte, error) {
+	if command.Request.ResponseMode == agentproto.RequestResponseModeConversationInput {
+		return t.translateConversationResponse(command)
+	}
 	if command.Request.RequestID == "" {
 		return nil, nil
 	}
@@ -517,6 +523,9 @@ func (t *Translator) directTurnStart(threadID string, command agentproto.Command
 		Action:           "turn/start",
 		ThreadID:         threadID,
 		SurfaceSessionID: choose(command.Origin.Surface, command.Origin.ChatID),
+	}
+	if command.Request.ResponseMode == agentproto.RequestResponseModeConversationInput {
+		t.trackConversationResponse(requestID, command)
 	}
 	bytes, err := json.Marshal(payload)
 	if err != nil {

@@ -815,7 +815,7 @@ func (s *Service) ApplyAgentEvent(instanceID string, event agentproto.Event) []e
 		if clearTrackedTurn {
 			inst.ActiveTurnID = ""
 		}
-		s.clearRequestsForTurn(instanceID, event.ThreadID, event.TurnID)
+		requestEvents := s.clearCompletedTurnRequests(instanceID, event.ThreadID, event.TurnID)
 		var thread *state.ThreadRecord
 		if event.ThreadID != "" {
 			if clearTrackedTurn || event.Initiator.Kind == agentproto.InitiatorLocalUI {
@@ -851,6 +851,7 @@ func (s *Service) ApplyAgentEvent(instanceID string, event agentproto.Event) []e
 			finalRenderTurnDiff,
 			finalRenderTurnSummary,
 		)
+		events = append(events, requestEvents...)
 		events = append(events, reviewEvents...)
 		events = append(events, s.finalizeExecCommandProgressForTurn(instanceID, event.ThreadID, event.TurnID, event.Status, finalText)...)
 		s.clearTurnPlanSnapshots(instanceID, event.ThreadID, event.TurnID)
@@ -921,6 +922,9 @@ func (s *Service) ApplyAgentEvent(instanceID string, event agentproto.Event) []e
 		return s.filterEventsForSurfaceVisibility(events)
 	case agentproto.EventSystemError:
 		problem := problemFromEvent(event)
+		if restored := s.restoreConversationInputProblem(instanceID, problem); len(restored) != 0 {
+			return s.filterEventsForSurfaceVisibility(append(preface, restored...))
+		}
 		events := append(preface, s.handleCompactProblem(instanceID, problem)...)
 		events = append(events, s.handleProblem(instanceID, problem)...)
 		events = s.insertExecCommandProgressBoundary(instanceID, event.ThreadID, event.TurnID, events)

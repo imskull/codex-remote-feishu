@@ -6,6 +6,8 @@ import (
 )
 
 type Translator struct {
+	seenAsyncQuestions           map[string]bool
+	pendingConversationResponses map[string]agentproto.Command
 	adapterkit.TranslatorBase
 	sideSessions               map[string]*codexSideSession
 	sideThreads                map[string]string

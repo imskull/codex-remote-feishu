@@ -1,8 +1,8 @@
 # Remote Surface 核心状态机
 
 > Type: `general`
-> Updated: `2026-12-02`
-> Summary: Claude /goal 改用与 Codex 相同的语法与卡片并映射到原生命令；打字触发的 Codex Goal 结果改为新发卡片。
+> Updated: `2026-12-16`
+> Summary: Codex async questions 复用答题门禁，回答经当前 turn steer 或普通会话队列派发，并保留 turn 完成后的答题状态。
 > 1. visible 但 contract mismatch 的 workspace/session 仍然可见，不会再被 `/list`、`/use`、workspace recency、target picker 直接吞掉；
 > 2. 这些 mismatch 候选不会再假装“可直接接管”；
 > 3. detached `/use`、headless exact-thread restore、workspace attach、startup resume、`/mode` backend switch、`/claudeprofile`、`/codexprofile`、`/opencodeprofile` 现在都会统一先判定 `attach visible compatible / reuse managed compatible / restart managed incompatible / fresh-start matching headless / reject`，而不是各自维护平行 continuation；
@@ -509,6 +509,15 @@ review mode 第一版当前不是新的 route state，而是挂在 surface 上�
 
 ### 3.4 输入门禁状态
 
+Codex 主会话的 `agentMessage(delivery=async, questions=[{title, options?}])` 在 completed item 上生成 `request_user_input`，显式携带 `RequestPrompt.ResponseMode=conversation_input`。native side session 保留既有文本交付，不接入主会话 queue bridge。它与 native server request 使用同一套 request owner、revision、草稿与串行卡片，但不伪造 JSON-RPC response：
+
+- async request identity 由 thread/turn/item 三元组编码，重复 completed notification 不重新打开卡片或覆盖草稿；问题来自结构化字段，不从普通文本推断。
+- 发起问题的 turn 完成后保留 async request；native request 仍按原规则清理。route lost、detach、offline 与 `/stop` 继续清理这两类 request。
+- 若提问 thread 当前仍有 active turn，答案以普通 user input 走 `turn/steer`，并校验 dispatch 时的 expected turn；turn 已变化则返回可重试状态，不重定向到别的 turn。
+- 否则答案进入精确原 thread 的普通 queue lane，冻结该会话的 dispatch policy，复用 pendingRemote、progress、stop 与 completion bookkeeping；queue command 显式携带 conversation response mode。thread resume 本身不算答案被消费。
+- `command_ack.accepted` 只确认 wrapper 接收，async record 继续保留 `PendingDispatchCommandID`，直到真正的 steer/start RPC 成功被 adapter 转成 `request.resolved`。失败则清理该答案的 pending queue ownership、保留草稿并刷新可重试卡；未知结果可用 `/stop` 退出，不自动重发。
+- async 卡片的 `cancel_turn` 只取消答题并推进下一张 request 卡，不停止已经继续工作的 turn。普通 native `cancel_turn` 仍会发送 interrupt。
+
 | 代号 | 条件 | 作用 |
 | --- | --- | --- |
 | `G0 None` | 无附加门禁 | 普通输入按主路由走 |
@@ -546,7 +555,7 @@ review mode 第一版当前不是新的 route state，而是挂在 surface 上�
    3. `FeishuRequestView.Phase` 现在只是 frontstage 投影：`submitting` 与 `awaiting_backend_consume` 都映射成只读 `waiting_dispatch`；但卡面状态文案已进一步区分为“正在提交，等待本地后端接收”与“已提交，等待后端继续处理”两种语义。`PendingDispatchCommandID` 只保留为“本地尚未收到 accept/reject 的关联键”，不再是 gate source of truth。
    4. 因此 `command_ack.accepted` 后，即使 `PendingDispatchCommandID` 已清空，surface 仍会继续被 `awaiting_backend_consume` gate 挡住，直到上游 `request.resolved` 或 owner terminal 路径显式 abort；若当前 request card 已拿到 `MessageID` owner anchor，daemon 还会继续 patch 同一张 sealed `waiting_dispatch` 卡，把状态文案从“正在提交”推进到“已提交，等待继续”。
    5. `/status` snapshot gate 当前也不再只看 visibility：`GateSummary` 会同时投影 `PendingRequestLifecycle` 与 `PendingRequestVisibility`。因此 `/status` 既能说明队头 request 正处于 `submitting` / `awaiting_backend_consume`，也能继续说明卡片是在前台显示中、已可见，还是最近一次投递失败。
-   6. turn complete、detach、route lost、instance offline/transport degraded 这类 owner terminal 清理路径，当前都会先把命中的 request 标成 `aborted(+expired/cancelled phase)`，再移出 `PendingRequests`，不再直接 silent delete。
+   6. native request 的 turn complete，以及两类 request 的 detach、route lost、instance offline/transport degraded 等 owner terminal 清理路径，都会先把命中的 request 标成 `aborted(+expired/cancelled phase)`，再移出 `PendingRequests`；async request 不因发起 turn 正常完成而过期。
 
 ### 3.4.1 context-bound overlay cleanup seam
 

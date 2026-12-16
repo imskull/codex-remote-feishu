@@ -109,6 +109,9 @@ func (s *Service) presentRequestPrompt(instanceID string, event agentproto.Event
 	if surface.PendingRequests == nil {
 		surface.PendingRequests = map[string]*state.RequestPromptRecord{}
 	}
+	if existing := pendingRequestRecord(surface, event.RequestID); isConversationInputRequest(existing) {
+		return nil
+	}
 	promptType := ""
 	if event.RequestPrompt != nil {
 		promptType = string(event.RequestPrompt.Type)
@@ -162,6 +165,9 @@ func (s *Service) presentRequestPrompt(instanceID string, event agentproto.Event
 		s.requestTemporarySessionLabel(record),
 	)
 	normalizeRequestPromptRecord(record)
+	if isConversationInputRequest(record) {
+		record.HintText = conversationInputRequestHint()
+	}
 	if events, handled := s.maybeAutoApproveCodexReviewRequest(surface, record); handled {
 		return events
 	}
@@ -811,6 +817,18 @@ func (s *Service) dispatchRequestResponse(surface *state.SurfaceConsoleRecord, r
 	if surface == nil || request == nil || response == nil {
 		return nil
 	}
+	if isConversationInputRequest(request) && (request.ThreadID == "" || surface.AttachedInstanceID != request.InstanceID) {
+		return notice(surface, "request_expired", "提问的会话已不可用，请回到原会话后重试。")
+	}
+	if isConversationInputRequest(request) {
+		inst := s.root.Instances[request.InstanceID]
+		if inst == nil || !inst.Online {
+			return notice(surface, "not_attached", s.attachedTargetUnavailableText(surface))
+		}
+		if inst.ActiveTurnID == "" || inst.ActiveThreadID != request.ThreadID {
+			return s.enqueueConversationInputResponse(surface, request, action)
+		}
+	}
 	bridge := control.ResolveRequestBridgeContract(request.SemanticKind, request.RequestType)
 	commandID := s.nextRequestDispatchCommandID()
 	markRequestSubmitting(request, commandID)
@@ -846,6 +864,9 @@ func (s *Service) dispatchRequestResponse(surface *state.SurfaceConsoleRecord, r
 			},
 		},
 	})
+	if isConversationInputRequest(request) {
+		s.prepareConversationInputResponse(request, events[len(events)-1].Command)
+	}
 	return events
 }
 
@@ -893,6 +914,9 @@ func (s *Service) skipOptionalRequestQuestion(surface *state.SurfaceConsoleRecor
 func (s *Service) cancelRequestUserInputTurn(surface *state.SurfaceConsoleRecord, request *state.RequestPromptRecord, action control.Action) []eventcontract.Event {
 	if surface == nil || request == nil {
 		return nil
+	}
+	if isConversationInputRequest(request) {
+		return s.cancelConversationInputRequest(surface, request)
 	}
 	markRequestAborted(request, frontstagecontract.PhaseCancelled)
 	events := []eventcontract.Event{s.requestPromptInlinePhaseEvent(surface, request, "", frontstagecontract.PhaseCancelled, "已放弃答题，并向当前 turn 发送停止请求。")}

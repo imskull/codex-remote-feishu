@@ -16,7 +16,7 @@
 2. 提交改动，遵守本文件的 Conventional Commits 和提交消息校验要求。
 3. 启动子代理审查该提交，核对需求、diff、正确性、回归风险和验证证据。full 高风险 issue 由 `issue-verifier` 承担独立验收，并覆盖该提交审查，避免重复验收。
 4. 修复审查发现的问题，补跑受影响的构建、测试和 pre-commit，再交子代理复审，直到通过。提交尚未推送时使用 `git commit --amend`，不另建修复提交；已推送时创建新提交，不改写已发布历史。每次 amend 前仍须校验提交消息。
-5. 审查通过后，按下方“验证与发布底线”执行 safe-push、本地重建与重启及收尾检查；向用户报告改了什么、为什么改、如何验证，以及审查和发布结果。
+5. 审查通过后，按下方“验证与发布底线”执行 safe-push、本地重建、必要的运行态验证及停服收尾；向用户报告改了什么、为什么改、如何验证，以及审查和发布结果。
 
 ## 会话握手
 
@@ -99,7 +99,8 @@
 - 提交前跑 `scripts/check/pre-commit.sh`（含文件长度 gate），不得绕过。
 - 推送一律走 `./safe-push.sh`；rebase 后出现 review gate 时先人工核对再 `--confirm-rebase-review`。
 - 提交后须先通过 Code-change SOP 要求的子代理审查，再默认同轮推送；除非用户要求本地-only、临时实验分支、或推送被真实阻塞。停止本地状态时明确报告 LOCAL-ONLY、分支、HEAD 和下一步。
-- 每次成功推送后，自动串行执行本地重建与重启：若本项目 daemon 正在运行，先停止它及其托管子进程，再从当前 checkout 运行 `go build -o .\bin\codex-remote.exe ./cmd/codex-remote`，然后在仓库根目录启动 `.\bin\codex-remote.exe daemon` 并验证健康；使用仓库 `bin` 执行体而非安装目录，保留既有凭据和 fork 更新源，禁止重叠生命周期操作；构建失败时报告错误，不启动旧执行体。
+- 每次成功推送代码改动后，自动串行执行本地重建：若本项目 daemon 正在运行，先停止它及其托管子进程，再从当前 checkout 运行 `go build -o .\bin\codex-remote.exe ./cmd/codex-remote`。仅在确实需要运行态验证时，才在仓库根目录临时启动 `.\bin\codex-remote.exe daemon` 并验证健康，验证结束后停止；使用仓库 `bin` 执行体而非安装目录，保留既有凭据和 fork 更新源，禁止重叠生命周期操作；构建失败时报告错误，不启动旧执行体。纯文档/指令改动不触发重建或服务生命周期操作。
+- 所有适用测试通过且任务完成后，必须停止当前 agent 会话为本任务启动或接管的本项目 server/daemon 及其托管子进程，并验证对应进程已退出、监听端口已释放。默认不遗留当前会话管理的常驻 server，由用户在 agent 会话之外自行启动；除非用户明确要求保持运行，不得在停服收尾后自动重启。用户已在会话之外独立启动、且本任务未接管的实例保持运行，不因纯文档/指令任务而停止。
 - 收尾前重查 `git status --short` 和本地 HEAD 是否领先 upstream。
 - 重复 tail-state 检查优先 `scripts/dev/worktree-facts.sh`；路径探测用 `scripts/dev/resolve-repo-path.sh`；陌生 `gh --json` 字段先 `scripts/dev/gh-json-fields.sh`；同一确定性失败不原样重跑。
 - 工具输出约定：`issuectl` / `issue-doc-sync` 默认只把摘要打到 stdout；完整 issue/评论/JSON 写文件（`--json-file`、`--snapshot-file`、inspect 默认输出文件）。按需读取时先 `rg '^## '` 列结构，再 `sed -n '/^## 目标/,/^## 完成标准/p'` 取需要的 section，禁止 cat 全文。

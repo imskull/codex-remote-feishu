@@ -1,8 +1,8 @@
 # Feishu 卡片 UI 状态机
 
 > Type: `general`
-> Updated: `2026-12-16`
-> Summary: Codex async questions 复用现有多题卡与 freshness 合同，支持选项、手填、迟到回答和失败重试。
+> Updated: `2026-12-17`
+> Summary: 请求表单容器名按飞书 100 字符上限收敛，长 async request ID 保留在 callback 中。
 
 ## 1. 文档定位
 
@@ -351,6 +351,7 @@ Claude Goal 页面显式设置 `CatalogBackend=claude`，按钮与表单因此 s
 
 - Codex 主会话 `agentMessage(delivery=async)` 的结构化 `questions` 也复用这张业务卡：`title` 为题目，字符串 `options` 为纵向选项按钮，缺省/空 options 为手填题；始终允许自由回答。普通 agent message、native side session 或缺少有效问题定义的 frame 保留原文本行为。
 - async 卡与 native 卡共用 `request_id + request_revision + daemon_lifecycle_id`、owner、单题推进与 inline waiting/refresh 合同，不新增 callback kind；`ResponseMode=conversation_input` 只决定后台回答通道。
+- question 与 structured request form 的容器 `name` 最多为 100 字符：短名称沿用原值，超长名称由 projector 对完整名称做确定性 SHA-256 摘要。容器名不承担业务身份；callback 的完整 `request_id`、输入字段名与 `request_revision` 保持原值，避免长 async ID 导致首卡和 `/status` 恢复卡都被飞书拒绝。
 - async 卡提示 agent 可以继续工作；原 turn 完成后卡片仍可答。回答会 steer 当前匹配 turn，或经普通队列继续原 thread。仅 wrapper accepted 不 seal 为已消费，真正 RPC 成功才释放 gate；拒绝/发送失败保留已答值并显示 `重新提交`。
 - async 卡的 `取消` 只封存当前答题并推进下一张卡，不中断后续 turn；`/stop` 仍可清理未回答或提交中的 request。已有旧卡 freshness/revision 拒绝规则保持不变。
 

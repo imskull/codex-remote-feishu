@@ -350,7 +350,7 @@ func requestPromptFormElement(prompt control.FeishuRequestView, daemonLifecycleI
 	submit["name"] = "submit_request_" + name
 	return map[string]any{
 		"tag":  "form",
-		"name": "request_form_" + strings.TrimSpace(prompt.RequestID) + "_" + name,
+		"name": requestFormContainerName(strings.TrimSpace(prompt.RequestID) + "_" + name),
 		"elements": []map[string]any{{
 			"tag":                "column_set",
 			"horizontal_spacing": "small",
@@ -398,7 +398,7 @@ func requestPromptStructuredFormElement(prompt control.FeishuRequestView, daemon
 	}
 	return map[string]any{
 		"tag":      "form",
-		"name":     "request_form_" + strings.TrimSpace(prompt.RequestID) + "_structured",
+		"name":     requestFormContainerName(strings.TrimSpace(prompt.RequestID) + "_structured"),
 		"elements": elements,
 	}
 }

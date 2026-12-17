@@ -1,8 +1,8 @@
 # Feishu Card API Constraints
 
 > Type: `general`
-> Updated: `2026-05-04`
-> Summary: 固化当前仓库进行飞书卡片、消息卡片 patch、CardKit 流式更新设计时必须先考虑的平台硬约束、频控和降级基线。
+> Updated: `2026-12-17`
+> Summary: 补充请求表单容器 name 的 100 字符实测上限与 projector 收敛规则。
 
 ## 1. 文档定位
 
@@ -27,6 +27,10 @@
 - 任何会明显改变卡片体积、更新频率、交互模式的设计
 
 ## 3. 当前确认的硬约束
+
+### 3.0 表单容器名称长度
+
+2026-12-17 的实际请求卡发送返回 `230099 / ErrCode: 11310`，定位到 `body.elements` 中的 `form.name`：`name exceed the default maximum 100`。长 async request ID 不能直接拼入容器名；question 与 structured request form 统一在 projector 将超长容器名转换为确定性 SHA-256 摘要，保留短名称与 callback 中的完整业务 ID。重试不会修复相同的无效卡片结构，必须先修正投影。
 
 ### 3.1 消息体积限制
 
